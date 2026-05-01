@@ -8,6 +8,11 @@ body,
   height: 100%;
 }
 
+body {
+  background: radial-gradient(circle at top, rgb(39 39 42), rgb(9 9 11) 45%);
+  color: rgb(228 228 231);
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

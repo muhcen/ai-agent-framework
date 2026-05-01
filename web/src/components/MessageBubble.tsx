@@ -11,16 +11,16 @@ export function MessageBubble({ message }: MessageBubbleProps) {
   return (
     <div className={cn("flex gap-3", isUser ? "justify-end" : "justify-start")}>
       {!isUser && (
-        <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-zinc-800 text-xs font-medium text-zinc-300">
+        <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-zinc-700 bg-zinc-800 text-xs font-medium text-zinc-300">
           AI
         </div>
       )}
       <div
         className={cn(
-          "max-w-[85%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed",
+          "max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm",
           isUser
             ? "bg-zinc-100 text-zinc-900"
-            : "bg-zinc-900 text-zinc-100 ring-1 ring-zinc-800",
+            : "border border-zinc-800 bg-zinc-900 text-zinc-100",
         )}
       >
         <div className="whitespace-pre-wrap break-words">

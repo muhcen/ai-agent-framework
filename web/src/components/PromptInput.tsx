@@ -38,7 +38,7 @@ export function PromptInput({
       ref={formRef}
       onSubmit={onSubmit}
       className={cn(
-        "flex w-full items-end gap-2 rounded-xl border border-zinc-800 bg-zinc-900 p-2",
+        "flex w-full items-end gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 p-2",
         "focus-within:ring-2 focus-within:ring-zinc-600",
       )}
     >
@@ -51,7 +51,7 @@ export function PromptInput({
         rows={1}
         className={cn(
           "flex-1 resize-none bg-transparent px-2 py-2 text-sm text-zinc-100 placeholder:text-zinc-500",
-          "max-h-[200px] focus:outline-none disabled:cursor-not-allowed",
+          "max-h-[200px] min-h-[44px] focus:outline-none disabled:cursor-not-allowed",
         )}
       />
       {isLoading ? (

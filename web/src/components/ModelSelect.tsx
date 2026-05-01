@@ -35,7 +35,7 @@ export function ModelSelect({
       onChange={(e) => onChange(e.target.value)}
       disabled={disabled}
       className={cn(
-        "h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-sm text-zinc-100",
+        "h-9 w-full rounded-md border border-zinc-800 bg-zinc-900 px-3 text-sm text-zinc-100",
         "focus:outline-none focus:ring-2 focus:ring-zinc-500",
         "disabled:cursor-not-allowed disabled:opacity-60",
       )}
