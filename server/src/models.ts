@@ -96,6 +96,27 @@ export function resolveModel(id: string): LanguageModel {
   return def.build();
 }
 
+/**
+ * Secondary model for specialist tool calls. Override with SPECIALIST_MODEL_ID (any configured ModelId).
+ * Otherwise prefers a smaller model from the first available provider.
+ */
+export function resolveSpecialistModel(leadModelId: string): LanguageModel {
+  const envId = process.env.SPECIALIST_MODEL_ID?.trim();
+  if (envId) {
+    return resolveModel(envId);
+  }
+  if (process.env.OPENAI_API_KEY) {
+    return openai("gpt-4o-mini");
+  }
+  if (process.env.ANTHROPIC_API_KEY) {
+    return anthropic("claude-3-5-haiku-20241022");
+  }
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+    return google("gemini-1.5-flash-latest");
+  }
+  return resolveModel(leadModelId);
+}
+
 export class ModelError extends Error {
   constructor(
     message: string,

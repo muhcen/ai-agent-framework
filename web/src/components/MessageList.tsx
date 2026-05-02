@@ -5,9 +5,10 @@ import { MessageBubble } from "./MessageBubble";
 interface MessageListProps {
   messages: Message[];
   isLoading: boolean;
+  status?: "submitted" | "streaming" | "ready" | "error";
 }
 
-export function MessageList({ messages, isLoading }: MessageListProps) {
+export function MessageList({ messages, isLoading, status }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -27,11 +28,22 @@ export function MessageList({ messages, isLoading }: MessageListProps) {
     );
   }
 
+  const busy =
+    status === "submitted" || status === "streaming" || isLoading;
+
   return (
     <div className="flex flex-col gap-5 px-4 py-6 md:px-6">
       {messages.map((m) => (
         <MessageBubble key={m.id} message={m} />
       ))}
+      {busy && (
+        <div className="flex items-center gap-2 px-2 text-xs text-zinc-500">
+          <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-violet-400" />
+          {status === "submitted"
+            ? "Lead orchestrator is starting…"
+            : "Lead orchestrator or specialists are working…"}
+        </div>
+      )}
       <div ref={bottomRef} />
     </div>
   );

@@ -45,12 +45,14 @@ export function ChatView({
     handleInputChange,
     handleSubmit,
     isLoading,
+    status,
     stop,
     error,
     setMessages,
   } = useChat({
     api: "/api/chat",
     body: { model: selectedModel, sessionId },
+    maxSteps: 5,
   });
 
   const currentModel = models.find((m) => m.id === selectedModel);
@@ -115,7 +117,9 @@ export function ChatView({
             </div>
             <div>
               <p className="text-sm font-semibold text-zinc-100">AI Assistant</p>
-              <p className="text-xs text-zinc-500">Dify-style UI on your backend</p>
+              <p className="text-xs text-zinc-500">
+                Lead model + specialist tools (multi-step)
+              </p>
             </div>
           </div>
           <div className="hidden items-center gap-2 md:flex">
@@ -140,7 +144,11 @@ export function ChatView({
         <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[1fr_280px]">
           <div className="flex min-h-0 flex-col">
             <main className="flex-1 overflow-y-auto">
-              <MessageList messages={messages} isLoading={isLoading} />
+              <MessageList
+                messages={messages}
+                isLoading={isLoading}
+                status={status}
+              />
               {!hasMessages && (
                 <div className="mx-auto mb-6 grid max-w-3xl grid-cols-1 gap-2 px-4 md:grid-cols-2">
                   {quickPrompts.map((item) => (
@@ -218,6 +226,11 @@ export function ChatView({
                       {availableModels}/{models.length}
                     </span>
                   </div>
+                  <p className="mt-2 text-[11px] leading-snug text-zinc-500">
+                    Specialists use a smaller model when possible (override with{" "}
+                    <code className="text-zinc-400">SPECIALIST_MODEL_ID</code> on
+                    the server).
+                  </p>
                 </div>
               </div>
               <div className="rounded-xl border border-zinc-800 bg-zinc-900/70 p-3">
