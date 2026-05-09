@@ -15,6 +15,10 @@ export function getToolMeta(toolName: string): { label: string; kind: ToolKind }
     calculate: { label: "Calculator", kind: "utility" },
     createTicketDraft: { label: "Ticket draft", kind: "utility" },
     confirmTicketDraft: { label: "Confirm ticket", kind: "utility" },
+    listProjectDirectory: { label: "List project folder", kind: "utility" },
+    readProjectFile: { label: "Read project file", kind: "utility" },
+    searchProjectFiles: { label: "Search project files", kind: "utility" },
+    writeProjectFile: { label: "Write project file", kind: "utility" },
   };
   return map[toolName] ?? { label: toolName, kind: "utility" };
 }

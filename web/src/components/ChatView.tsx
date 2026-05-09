@@ -1,147 +1,743 @@
 import { useChat } from "@ai-sdk/react";
-import { useMemo, useState, type ChangeEvent } from "react";
-import type { AvailableModel } from "@/lib/api";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type FormEvent,
+  useState,
+  type ChangeEvent,
+} from "react";
+import type { Message } from "@ai-sdk/react";
+import { getMessageParts } from "@ai-sdk/ui-utils";
+import {
+  browseFolders,
+  createProject,
+  createProjectConversation,
+  execProjectTerminalCommand,
+  fetchProjectTerminalOutput,
+  fetchProjectFiles,
+  fetchConversationMessages,
+  fetchProjectContext,
+  fetchProjectConversations,
+  fetchProjects,
+  type AvailableModel,
+  type ConversationSummary,
+  type FolderEntry,
+  type ProjectFileNode,
+  type ProjectSummary,
+  type ProjectContext,
+} from "@/lib/api";
 import { MessageList } from "./MessageList";
 import { PromptInput } from "./PromptInput";
 import { ModelSelect } from "./ModelSelect";
-import { Circle, ChevronRight, Play, Square } from "lucide-react";
+import { Circle, ChevronRight, FolderOpen, Play, Square, X } from "lucide-react";
 
-const PROJECT_CONVERSATIONS: ProjectConversations[] = [
-  {
-    project: "ai-agent-framework-demo",
-    conversations: [
-      { id: "conv-1", title: "Patch preview for PromptInput", updatedAt: "2m ago" },
-      { id: "conv-2", title: "Audit SQL usage in server", updatedAt: "14m ago" },
-      { id: "conv-3", title: "Plan streaming logs refactor", updatedAt: "1h ago" },
-    ],
-  },
-  {
-    project: "infra-playground",
-    conversations: [
-      { id: "conv-4", title: "Container startup failure", updatedAt: "Yesterday" },
-      { id: "conv-5", title: "CI caching improvements", updatedAt: "2d ago" },
-    ],
-  },
-];
+const PROJECT_SELECTION_KEY = "selected_project_id";
+const CHAT_MODE_KEY = "chat_mode";
 
-const DIFF_CHANGES: DiffFile[] = [
-  {
-    file: "web/src/components/MessageBubble.tsx",
-    lines: [
-      { type: "removed", text: '<div className="rounded-2xl border border-zinc-700 bg-zinc-900/70 px-3 py-2">' },
-      {
-        type: "added",
-        text: '<div className="rounded-md border border-zinc-700 bg-zinc-900/90 px-3 py-2 shadow-sm">',
-      },
-      { type: "added", text: '<span className="text-[11px] text-zinc-400">assistant</span>' },
-    ],
-  },
-  {
-    file: "web/src/components/PromptInput.tsx",
-    lines: [
-      { type: "removed", text: 'placeholder={placeholder ?? "Send a message…"}' },
-      { type: "added", text: 'placeholder={placeholder ?? "Ask the agent to inspect, diff, or run tools..."}' },
-    ],
-  },
-  {
-    file: "server/src/index.ts",
-    lines: [
-      { type: "added", text: 'console.log("[server] API listening on http://localhost:4000");' },
-      { type: "removed", text: 'console.log("server started");' },
-    ],
-  },
-];
+type ChatMode = "ask" | "agent";
 
-const TERMINAL_LINES = [
-  "$ pnpm dev",
-  "[web] Vite server ready at http://localhost:5173",
-  "[server] API listening on http://localhost:4000",
-  "[watch] web/src/components/ChatView.tsx changed",
-  "[agent] tool:applyPatch completed (48ms)",
-  "[agent] response streaming...",
-];
+interface DiffFile {
+  file: string;
+  linesAdded: number;
+  linesRemoved: number;
+  lines: Array<{ type: "added" | "removed"; text: string }>;
+  changesTruncated?: boolean;
+  detailUnavailable?: boolean;
+}
 
-const PROJECT_FILE_TREE: FileNode[] = [
-  {
-    name: "server",
-    kind: "folder",
-    children: [
-      {
-        name: "src",
-        kind: "folder",
-        children: [
-          { name: "index.ts", kind: "file" },
-          { name: "models.ts", kind: "file" },
-          {
-            name: "db",
-            kind: "folder",
-            children: [
-              { name: "client.ts", kind: "file" },
-              { name: "conversation.ts", kind: "file" },
-              { name: "schema.ts", kind: "file" },
-            ],
-          },
-        ],
-      },
-    ],
-  },
-  {
-    name: "web",
-    kind: "folder",
-    children: [
-      {
-        name: "src",
-        kind: "folder",
-        children: [
-          { name: "App.tsx", kind: "file" },
-          {
-            name: "components",
-            kind: "folder",
-            children: [
-              { name: "ChatView.tsx", kind: "file" },
-              { name: "MessageList.tsx", kind: "file" },
-              { name: "PromptInput.tsx", kind: "file" },
-            ],
-          },
-        ],
-      },
-      { name: "index.html", kind: "file" },
-    ],
-  },
-  { name: "README.md", kind: "file" },
-  { name: "package.json", kind: "file" },
-];
+function toolResultToRecord(result: unknown): Record<string, unknown> | null {
+  if (result && typeof result === "object" && !Array.isArray(result)) {
+    return result as Record<string, unknown>;
+  }
+  if (typeof result === "string") {
+    try {
+      const v = JSON.parse(result) as unknown;
+      if (v && typeof v === "object" && !Array.isArray(v)) {
+        return v as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/** Builds diff review data from assistant tool results (live session; DB history may not include tool parts). */
+function extractDiffFilesFromMessages(messages: Message[]): DiffFile[] {
+  const byPath = new Map<string, DiffFile>();
+  for (const msg of messages) {
+    if (msg.role !== "assistant") continue;
+    let parts: ReturnType<typeof getMessageParts>;
+    try {
+      parts = getMessageParts(msg);
+    } catch {
+      continue;
+    }
+    for (const part of parts) {
+      if (part.type !== "tool-invocation") continue;
+      const inv = part.toolInvocation;
+      if (inv.toolName !== "writeProjectFile") continue;
+      if (inv.state !== "result") continue;
+      if (!("result" in inv) || inv.result == null) continue;
+      const rec = toolResultToRecord(inv.result);
+      if (!rec) continue;
+      const rel = typeof rec.relativePath === "string" ? rec.relativePath : null;
+      if (!rel) continue;
+      const diffRaw = rec.diff;
+      if (!diffRaw || typeof diffRaw !== "object" || Array.isArray(diffRaw)) continue;
+      const d = diffRaw as Record<string, unknown>;
+      const linesAdded = typeof d.linesAdded === "number" ? d.linesAdded : 0;
+      const linesRemoved = typeof d.linesRemoved === "number" ? d.linesRemoved : 0;
+      const changesTruncated = d.changesTruncated === true;
+      const detailUnavailable = d.detailUnavailable === true;
+      const lines: Array<{ type: "added" | "removed"; text: string }> = [];
+      const changesIn = d.changes;
+      if (Array.isArray(changesIn)) {
+        for (const row of changesIn) {
+          if (!row || typeof row !== "object") continue;
+          const r = row as Record<string, unknown>;
+          const t = r.type === "added" || r.type === "removed" ? r.type : null;
+          const text = typeof r.text === "string" ? r.text : "";
+          if (t) lines.push({ type: t, text });
+        }
+      }
+      byPath.set(rel, {
+        file: rel,
+        linesAdded,
+        linesRemoved,
+        lines,
+        changesTruncated,
+        detailUnavailable,
+      });
+    }
+  }
+  return Array.from(byPath.values()).sort((a, b) => a.file.localeCompare(b.file));
+}
+
+type SidebarPendingConversation = {
+  projectId: string;
+  conversationId: string;
+  sessionKey: string;
+  title: string;
+};
+
+function resolveConversationSelection(
+  selectedProjectId: string,
+  nextMap: Record<string, ConversationSummary[]>,
+  currentId: string,
+  pending: SidebarPendingConversation | null,
+): string {
+  if (!selectedProjectId) return "";
+  const rows = nextMap[selectedProjectId] ?? [];
+  if (currentId && rows.some((r) => r.id === currentId)) return currentId;
+  if (
+    pending &&
+    pending.projectId === selectedProjectId &&
+    pending.conversationId === currentId
+  ) {
+    return currentId;
+  }
+  return rows[0]?.id ?? "";
+}
 
 const RIGHT_TABS = ["Diff review", "Terminal", "Project files"] as const;
 type RightTab = (typeof RIGHT_TABS)[number];
-const DEFAULT_CONVERSATION_ID = PROJECT_CONVERSATIONS[0]?.conversations[0]?.id ?? "";
 
 export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps) {
   const [activeRightTab, setActiveRightTab] = useState<RightTab>("Diff review");
-  const [selectedConversationId, setSelectedConversationId] = useState(DEFAULT_CONVERSATION_ID);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState("");
+  const [selectedConversationId, setSelectedConversationId] = useState("");
+  const [conversationsByProject, setConversationsByProject] = useState<
+    Record<string, ConversationSummary[]>
+  >({});
+  const [conversationsError, setConversationsError] = useState<string | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [isLoadingConversations, setIsLoadingConversations] = useState(true);
+  const [isCreatingConversation, setIsCreatingConversation] = useState(false);
+  const [autoInitAttempted, setAutoInitAttempted] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [projectsError, setProjectsError] = useState<string | null>(null);
+  const [isAddingProject, setIsAddingProject] = useState(false);
+  const [newProjectName, setNewProjectName] = useState("");
+  const [selectedFolderPath, setSelectedFolderPath] = useState("");
+  const [folderBrowserPath, setFolderBrowserPath] = useState<string>("");
+  const [folderEntries, setFolderEntries] = useState<FolderEntry[]>([]);
+  const [folderParentPath, setFolderParentPath] = useState<string | null>(null);
+  const [isLoadingFolders, setIsLoadingFolders] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [isSavingProject, setIsSavingProject] = useState(false);
+  const [projectContext, setProjectContext] = useState<ProjectContext | null>(null);
+  const [projectFilesRoot, setProjectFilesRoot] = useState<ProjectFileNode | null>(null);
+  const [isLoadingProjectFiles, setIsLoadingProjectFiles] = useState(false);
+  const [projectFilesError, setProjectFilesError] = useState<string | null>(null);
+  const [terminalOutput, setTerminalOutput] = useState("");
+  const terminalOffsetRef = useRef(0);
+  const terminalPollInFlight = useRef(false);
+  const [terminalCommand, setTerminalCommand] = useState("");
+  const [terminalError, setTerminalError] = useState<string | null>(null);
+  const [isTerminalRunning, setIsTerminalRunning] = useState(false);
+  const [chatMode, setChatMode] = useState<ChatMode>(() => {
+    const stored = window.localStorage.getItem(CHAT_MODE_KEY);
+    return stored === "agent" ? "agent" : "ask";
+  });
 
-  const sessionId = useMemo(() => {
-    const key = "demo_chat_session_id";
-    const existing = window.localStorage.getItem(key);
-    if (existing) return existing;
-    const created = `sess_${crypto.randomUUID()}`;
-    window.localStorage.setItem(key, created);
-    return created;
-  }, []);
+  /** Conversation row exists in DB but may be omitted from sidebar until it has ≥1 message. */
+  const sidebarPendingConvRef = useRef<SidebarPendingConversation | null>(null);
+
+  const selectedConversations = conversationsByProject[selectedProjectId] ?? [];
+  const selectedConversation: ConversationSummary | undefined =
+    selectedConversations.find((conv) => conv.id === selectedConversationId) ??
+    (() => {
+      const p = sidebarPendingConvRef.current;
+      if (
+        p &&
+        p.conversationId === selectedConversationId &&
+        p.projectId === selectedProjectId
+      ) {
+        return {
+          id: p.conversationId,
+          projectId: p.projectId,
+          title: p.title,
+          sessionKey: p.sessionKey,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return undefined;
+    })();
+
+  const reloadConversations = useCallback(
+    async (options?: { quiet?: boolean }) => {
+      const projectList = projects;
+      if (projectList.length === 0) return;
+      const quiet = options?.quiet === true;
+      if (!quiet) {
+        setIsLoadingConversations(true);
+      }
+      setConversationsError(null);
+      try {
+        const grouped = await Promise.all(
+          projectList.map(async (project) => {
+            const rows = await fetchProjectConversations(project.id);
+            return [project.id, rows] as const;
+          }),
+        );
+        const nextMap: Record<string, ConversationSummary[]> = {};
+        grouped.forEach(([projectId, rows]) => {
+          nextMap[projectId] = rows;
+        });
+        setConversationsByProject(nextMap);
+
+        const pending = sidebarPendingConvRef.current;
+        if (pending && selectedProjectId) {
+          const projRows = nextMap[selectedProjectId] ?? [];
+          if (projRows.some((r) => r.id === pending.conversationId)) {
+            sidebarPendingConvRef.current = null;
+          }
+        }
+
+        if (selectedProjectId) {
+          setSelectedConversationId((current) =>
+            resolveConversationSelection(
+              selectedProjectId,
+              nextMap,
+              current,
+              sidebarPendingConvRef.current,
+            ),
+          );
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setConversationsError(message);
+      } finally {
+        if (!quiet) {
+          setIsLoadingConversations(false);
+        }
+      }
+    },
+    [projects, selectedProjectId],
+  );
 
   const { messages, input, handleInputChange, handleSubmit, isLoading, status, stop, error, setMessages } =
     useChat({
       api: "/api/chat",
-      body: { model: selectedModel, sessionId },
+      body: {
+        model: selectedModel,
+        sessionId: selectedConversation?.sessionKey ?? "anonymous",
+        ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
+        mode: chatMode,
+      },
       maxSteps: 5,
+      onFinish: () => {
+        void reloadConversations({ quiet: true });
+      },
     });
+
+  const diffFiles = useMemo(() => extractDiffFilesFromMessages(messages), [messages]);
+  const diffTotals = useMemo(
+    () => ({
+      added: diffFiles.reduce((s, f) => s + f.linesAdded, 0),
+      removed: diffFiles.reduce((s, f) => s + f.linesRemoved, 0),
+      fileCount: diffFiles.length,
+    }),
+    [diffFiles],
+  );
+
+  const activeProjectId = selectedProjectId;
+  const activeBranch = projectContext?.branch ?? "unknown";
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadProjects = async () => {
+      setProjectsError(null);
+      try {
+        const rows = await fetchProjects();
+        if (cancelled) return;
+        setProjects(rows);
+        const stored = window.localStorage.getItem(PROJECT_SELECTION_KEY);
+        const nextSelected = stored && rows.some((row) => row.id === stored) ? stored : "";
+        setSelectedProjectId(nextSelected);
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setProjectsError(message);
+      }
+    };
+    void loadProjects();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedProjectId) return;
+    window.localStorage.setItem(PROJECT_SELECTION_KEY, selectedProjectId);
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    const p = sidebarPendingConvRef.current;
+    if (p && p.projectId !== selectedProjectId) {
+      sidebarPendingConvRef.current = null;
+    }
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    window.localStorage.setItem(CHAT_MODE_KEY, chatMode);
+  }, [chatMode]);
+
+  useEffect(() => {
+    if (!selectedProjectId) {
+      setProjectContext(null);
+      return;
+    }
+    let cancelled = false;
+    const loadProjectContext = async () => {
+      try {
+        const context = await fetchProjectContext(selectedProjectId);
+        if (!cancelled) {
+          setProjectContext(context);
+        }
+      } catch {
+        if (!cancelled) {
+          setProjectContext(null);
+        }
+      }
+    };
+    void loadProjectContext();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (projects.length === 0) {
+      setConversationsByProject({});
+      setSelectedConversationId("");
+      setIsLoadingConversations(false);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      setIsLoadingConversations(true);
+      setConversationsError(null);
+      try {
+        const grouped = await Promise.all(
+          projects.map(async (project) => {
+            const rows = await fetchProjectConversations(project.id);
+            return [project.id, rows] as const;
+          }),
+        );
+        if (cancelled) return;
+        const nextMap: Record<string, ConversationSummary[]> = {};
+        grouped.forEach(([projectId, rows]) => {
+          nextMap[projectId] = rows;
+        });
+        setConversationsByProject(nextMap);
+
+        const pending = sidebarPendingConvRef.current;
+        if (pending && selectedProjectId) {
+          const projRows = nextMap[selectedProjectId] ?? [];
+          if (projRows.some((r) => r.id === pending.conversationId)) {
+            sidebarPendingConvRef.current = null;
+          }
+        }
+
+        if (selectedProjectId) {
+          setSelectedConversationId((current) =>
+            resolveConversationSelection(
+              selectedProjectId,
+              nextMap,
+              current,
+              sidebarPendingConvRef.current,
+            ),
+          );
+        }
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setConversationsError(message);
+      } finally {
+        if (!cancelled) {
+          setIsLoadingConversations(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [projects, selectedProjectId]);
+
+  useEffect(() => {
+    setSelectedConversationId((current) =>
+      resolveConversationSelection(
+        selectedProjectId,
+        conversationsByProject,
+        current,
+        sidebarPendingConvRef.current,
+      ),
+    );
+  }, [conversationsByProject, selectedProjectId]);
+
+  useEffect(() => {
+    if (!selectedProjectId) return;
+    if (isLoadingConversations || isCreatingConversation) return;
+    const rows = conversationsByProject[selectedProjectId] ?? [];
+    if (rows.length > 0) return;
+    if (autoInitAttempted[selectedProjectId]) return;
+    setAutoInitAttempted((prev) => ({ ...prev, [selectedProjectId]: true }));
+    void createConversation();
+  }, [
+    autoInitAttempted,
+    conversationsByProject,
+    isCreatingConversation,
+    isLoadingConversations,
+    selectedProjectId,
+  ]);
+
+  useEffect(() => {
+    if (!selectedConversationId) {
+      setMessages([]);
+      return;
+    }
+    let cancelled = false;
+    const loadHistory = async () => {
+      setHistoryError(null);
+      try {
+        const rows = await fetchConversationMessages(selectedConversationId);
+        if (cancelled) return;
+        const parsed: Message[] = rows.map((row) => ({
+          id: row.id,
+          role: row.role,
+          content: row.content,
+          createdAt: new Date(row.createdAt),
+        }));
+        setMessages(parsed);
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setHistoryError(message);
+        setMessages([]);
+      }
+    };
+    void loadHistory();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedConversationId, setMessages]);
+
+  useEffect(() => {
+    if (activeRightTab !== "Project files") return;
+    if (!selectedProjectId) {
+      setProjectFilesRoot(null);
+      return;
+    }
+    let cancelled = false;
+    const loadProjectFiles = async () => {
+      setIsLoadingProjectFiles(true);
+      setProjectFilesError(null);
+      try {
+        const root = await fetchProjectFiles(selectedProjectId, 3);
+        if (!cancelled) {
+          setProjectFilesRoot(root);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const message = err instanceof Error ? err.message : String(err);
+          setProjectFilesError(message);
+          setProjectFilesRoot(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsLoadingProjectFiles(false);
+        }
+      }
+    };
+    void loadProjectFiles();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRightTab, selectedProjectId]);
+
+  useEffect(() => {
+    setTerminalOutput("");
+    terminalOffsetRef.current = 0;
+    setTerminalError(null);
+    setIsTerminalRunning(false);
+  }, [selectedProjectId]);
+
+  useEffect(() => {
+    if (activeRightTab !== "Terminal") return;
+    if (!selectedProjectId) return;
+    let cancelled = false;
+    const tick = async () => {
+      if (terminalPollInFlight.current) return;
+      terminalPollInFlight.current = true;
+      try {
+        const offset = terminalOffsetRef.current;
+        const out = await fetchProjectTerminalOutput(selectedProjectId, offset);
+        if (cancelled) return;
+        if (out.text) {
+          setTerminalOutput((prev) => prev + out.text);
+        }
+        terminalOffsetRef.current = out.nextOffset;
+        setIsTerminalRunning(out.running);
+      } catch (err) {
+        if (cancelled) return;
+        const message = err instanceof Error ? err.message : String(err);
+        setTerminalError(message);
+      } finally {
+        terminalPollInFlight.current = false;
+      }
+    };
+    void tick();
+    const id = window.setInterval(() => {
+      void tick();
+    }, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [activeRightTab, selectedProjectId]);
+
+  const createConversation = async () => {
+    if (!activeProjectId) return;
+    if (isCreatingConversation) return;
+    setIsCreatingConversation(true);
+    setConversationsError(null);
+    try {
+      const created = await createProjectConversation(activeProjectId, {
+        title: "New conversation",
+      });
+      sidebarPendingConvRef.current = {
+        projectId: activeProjectId,
+        conversationId: created.id,
+        sessionKey: created.sessionKey,
+        title: created.title,
+      };
+      setSelectedConversationId(created.id);
+      setMessages([]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setConversationsError(message);
+    } finally {
+      setIsCreatingConversation(false);
+    }
+  };
+
+  const handleSubmitWithTitle = (e: FormEvent<HTMLFormElement>) => {
+    const nextTitle = deriveConversationTitle(input);
+    if (nextTitle && selectedConversationId) {
+      const pend = sidebarPendingConvRef.current;
+      if (pend && pend.conversationId === selectedConversationId) {
+        pend.title = nextTitle;
+      }
+      setConversationsByProject((prev) => ({
+        ...prev,
+        [selectedProjectId]: (prev[selectedProjectId] ?? []).map((item) =>
+          item.id === selectedConversationId
+            ? { ...item, title: nextTitle, updatedAt: new Date().toISOString() }
+            : item,
+        ),
+      }));
+    }
+    handleSubmit(e);
+  };
+
+  const loadFolders = async (nextPath?: string) => {
+    setIsLoadingFolders(true);
+    setFolderError(null);
+    try {
+      const result = await browseFolders(nextPath);
+      setFolderBrowserPath(result.currentPath);
+      setFolderEntries(result.directories);
+      setFolderParentPath(result.parentPath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFolderError(message);
+    } finally {
+      setIsLoadingFolders(false);
+    }
+  };
+
+  const openAddProject = () => {
+    setIsAddingProject(true);
+    setFolderError(null);
+    setSelectedFolderPath("");
+    setNewProjectName("");
+    void loadFolders();
+  };
+
+  const addProject = async () => {
+    if (!newProjectName.trim() || !selectedFolderPath.trim()) return;
+    setIsSavingProject(true);
+    setProjectsError(null);
+    try {
+      const created = await createProject({
+        name: newProjectName.trim(),
+        rootPath: selectedFolderPath.trim(),
+      });
+      setProjects((prev) => [...prev, created]);
+      setSelectedProjectId(created.id);
+      setConversationsByProject((prev) => ({ ...prev, [created.id]: [] }));
+      setNewProjectName("");
+      setSelectedFolderPath("");
+      setIsAddingProject(false);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setProjectsError(message);
+    } finally {
+      setIsSavingProject(false);
+    }
+  };
+
+  const pickWithNativeDialog = async () => {
+    type WindowWithDirectoryPicker = Window & {
+      showDirectoryPicker?: () => Promise<{ name?: string }>;
+    };
+    const w = window as WindowWithDirectoryPicker;
+    if (!w.showDirectoryPicker) {
+      setFolderError("Native folder picker is not supported in this browser.");
+      return;
+    }
+    try {
+      const handle = await w.showDirectoryPicker();
+      const pickedName = handle?.name?.trim() ?? "";
+      if (pickedName && !newProjectName.trim()) {
+        setNewProjectName(pickedName);
+      }
+      if (!pickedName) return;
+
+      const directMatch = folderEntries.find((entry) => entry.name === pickedName);
+      if (directMatch) {
+        setSelectedFolderPath(directMatch.path);
+        setFolderError(null);
+        return;
+      }
+
+      const discovered = await findFolderPathByName(
+        folderBrowserPath || undefined,
+        pickedName,
+      );
+      if (discovered) {
+        setSelectedFolderPath(discovered);
+        setFolderError(null);
+        return;
+      }
+
+      setFolderError(
+        "Could not auto-resolve absolute path. Use the folder list once for this folder.",
+      );
+    } catch {
+      // cancelled by user
+    }
+  };
+
+  const findFolderPathByName = async (
+    startPath: string | undefined,
+    folderName: string,
+    maxDepth = 3,
+  ): Promise<string | null> => {
+    const visited = new Set<string>();
+    const queue: Array<{ path?: string; depth: number }> = [{ path: startPath, depth: 0 }];
+    while (queue.length > 0) {
+      const current = queue.shift();
+      if (!current) continue;
+      const key = current.path || "__home__";
+      if (visited.has(key)) continue;
+      visited.add(key);
+
+      const result = await browseFolders(current.path);
+      const match = result.directories.find((entry) => entry.name === folderName);
+      if (match) {
+        return match.path;
+      }
+      if (current.depth >= maxDepth) continue;
+      result.directories.slice(0, 40).forEach((entry) => {
+        queue.push({ path: entry.path, depth: current.depth + 1 });
+      });
+    }
+    return null;
+  };
 
   const currentModel = models.find((m) => m.id === selectedModel);
   const availableModels = models.filter((m) => m.available).length;
   const hasMessages = messages.length > 0;
-  const selectedConversation = PROJECT_CONVERSATIONS.flatMap((group) => group.conversations).find(
-    (conv) => conv.id === selectedConversationId,
-  );
+  const projectConversations = useMemo<ProjectConversations[]>(() => {
+    type Row = { id: string; title: string; updatedAt: string };
+    const groups: Array<{
+      project: string;
+      projectId: string;
+      conversations: Row[];
+      _projectSort: number;
+    }> = [];
+
+    for (const project of projects) {
+      const raw = conversationsByProject[project.id] ?? [];
+      if (raw.length === 0) continue;
+
+      const sorted = [...raw].sort(
+        (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+      );
+      const _projectSort = new Date(sorted[0]!.updatedAt).getTime();
+      groups.push({
+        project: project.name,
+        projectId: project.id,
+        conversations: sorted.map((item) => ({
+          id: item.id,
+          title: item.title,
+          updatedAt: formatUpdatedAt(item.updatedAt),
+        })),
+        _projectSort,
+      });
+    }
+
+    groups.sort((a, b) => b._projectSort - a._projectSort);
+    return groups.map(({ _projectSort: _s, ...g }) => g);
+  }, [conversationsByProject, projects]);
   const quickPrompts = [
     "Audit this repository for risky SQL usage",
     "Create a patch preview for PromptInput improvements",
@@ -149,13 +745,27 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     "Generate tests for schema validation edge cases",
   ];
 
+  const runTerminalCommand = async () => {
+    if (!selectedProjectId) return;
+    const cmd = terminalCommand.trim();
+    if (!cmd) return;
+    setTerminalError(null);
+    try {
+      await execProjectTerminalCommand(selectedProjectId, cmd);
+      setTerminalCommand("");
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setTerminalError(message);
+    }
+  };
+
   return (
     <div className="h-full bg-[#111318] text-zinc-200">
       <header className="flex h-11 items-center justify-between border-b border-zinc-800/90 bg-[#171a21] px-3 text-xs">
         <div className="flex items-center gap-3">
-          <span className="font-medium tracking-wide text-zinc-300">ai-agent-framework-demo</span>
+          <span className="font-medium tracking-wide text-zinc-300">Agent Chat</span>
           <span className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400">
-            main
+            {activeBranch}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -186,12 +796,34 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
 
       <div className="grid h-[calc(100%-2.75rem)] min-h-0 grid-cols-[280px_minmax(0,1fr)_360px]">
         <aside className="min-h-0 overflow-auto border-r border-zinc-800 bg-[#141821]">
-          <div className="sticky top-0 border-b border-zinc-800 bg-[#171a21] px-3 py-2 text-[11px] uppercase tracking-wide text-zinc-500">
-            Conversations by project
+          <div className="sticky top-0 flex items-center justify-between border-b border-zinc-800 bg-[#171a21] px-3 py-2 text-[11px] uppercase tracking-wide text-zinc-500">
+            <span>Conversations by project</span>
+            <button
+              className="rounded border border-zinc-700 bg-zinc-900/80 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+              onClick={() => void createConversation()}
+              disabled={isCreatingConversation || !selectedProjectId}
+            >
+              {isCreatingConversation ? "..." : "+ Chat"}
+            </button>
           </div>
           <div className="space-y-4 p-3">
-            {PROJECT_CONVERSATIONS.map((group) => (
-              <section key={group.project}>
+            {projectsError && (
+              <div className="rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 text-[11px] text-red-300">
+                {projectsError}
+              </div>
+            )}
+            {conversationsError && (
+              <div className="rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 text-[11px] text-red-300">
+                {conversationsError}
+              </div>
+            )}
+            {isLoadingConversations && (
+              <div className="rounded border border-zinc-800 bg-zinc-900/60 px-2 py-1.5 text-[11px] text-zinc-500">
+                Loading conversations...
+              </div>
+            )}
+            {projectConversations.map((group) => (
+              <section key={group.projectId}>
                 <div className="mb-2 text-[11px] uppercase tracking-wide text-zinc-500">{group.project}</div>
                 <div className="space-y-1">
                   {group.conversations.map((conversation) => (
@@ -202,7 +834,11 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                           ? "border-blue-500/40 bg-blue-500/10 text-zinc-100"
                           : "border-zinc-800 bg-zinc-900/50 text-zinc-300 hover:border-zinc-700 hover:bg-zinc-900/80"
                       }`}
-                      onClick={() => setSelectedConversationId(conversation.id)}
+                      onClick={() => {
+                        sidebarPendingConvRef.current = null;
+                        setSelectedProjectId(group.projectId);
+                        setSelectedConversationId(conversation.id);
+                      }}
                     >
                       <div className="truncate text-xs font-medium">{conversation.title}</div>
                       <div className="mt-0.5 text-[11px] text-zinc-500">{conversation.updatedAt}</div>
@@ -249,20 +885,120 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                 {error.message}
               </div>
             )}
+            {historyError && (
+              <div className="mb-2 rounded border border-amber-800 bg-amber-950/30 px-2 py-1.5 text-xs text-amber-300">
+                {historyError}
+              </div>
+            )}
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">Mode</span>
+              <div
+                className="inline-flex rounded-md border border-zinc-700 bg-zinc-900/80 p-0.5"
+                role="group"
+                aria-label="Chat mode"
+              >
+                <button
+                  type="button"
+                  onClick={() => setChatMode("ask")}
+                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                    chatMode === "ask"
+                      ? "bg-zinc-700 text-zinc-100"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Ask
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChatMode("agent")}
+                  className={`rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+                    chatMode === "agent"
+                      ? "bg-amber-900/50 text-amber-100 ring-1 ring-amber-700/50"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Agent
+                </button>
+              </div>
+              <span className="text-[10px] text-zinc-500">
+                {chatMode === "ask"
+                  ? "Read-only: explore and explain the project"
+                  : "Can write files under the project (path rules apply)"}
+              </span>
+            </div>
+            {diffFiles.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveRightTab("Diff review");
+                  requestAnimationFrame(() => {
+                    const el = document.getElementById(`diff-file-${encodeURIComponent(diffFiles[0]!.file)}`);
+                    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+                  });
+                }}
+                className="mb-2 flex w-full items-center gap-2 rounded-md border border-zinc-600 bg-zinc-900/90 px-2.5 py-2 text-left transition-colors hover:border-zinc-500 hover:bg-zinc-800/80"
+              >
+                <span className="text-[10px] font-medium uppercase tracking-wide text-zinc-500">Changes</span>
+                <span className="text-[11px] text-zinc-400">
+                  {diffTotals.fileCount} file{diffTotals.fileCount === 1 ? "" : "s"}
+                </span>
+                <span className="ml-auto flex items-center gap-2 font-mono text-[11px]">
+                  <span className="text-emerald-400">+{diffTotals.added}</span>
+                  <span className="text-zinc-600">/</span>
+                  <span className="text-red-400">−{diffTotals.removed}</span>
+                </span>
+                <span className="text-[10px] text-zinc-500">Open diff →</span>
+              </button>
+            )}
             <PromptInput
               value={input}
               onChange={handleInputChange}
-              onSubmit={handleSubmit}
+              onSubmit={handleSubmitWithTitle}
               onStop={stop}
               isLoading={isLoading}
-              disabled={!currentModel?.available}
+              disabled={!currentModel?.available || !selectedProjectId || !selectedConversation}
               placeholder={
                 currentModel?.available
-                  ? `Ask ${currentModel.label} to edit, diff, or run tools...`
+                  ? selectedProjectId
+                    ? selectedConversation
+                      ? chatMode === "ask"
+                        ? `${currentModel.label} — Ask mode: questions and read-only exploration…`
+                        : `${currentModel.label} — Agent mode: can apply file changes…`
+                      : "Create a conversation first"
+                    : "Select a project first"
                   : "No API key configured for this model"
               }
             />
-            {!hasMessages && (
+            <div className="mt-2 flex items-center gap-2">
+              <select
+                value={selectedProjectId}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+                className="h-8 min-w-44 rounded border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200"
+              >
+                <option value="">Select project...</option>
+                {projects.map((project) => (
+                  <option key={project.id} value={project.id}>
+                    {project.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                className="inline-flex h-8 items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-2 text-xs text-zinc-200 hover:bg-zinc-800"
+                onClick={openAddProject}
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Add project
+              </button>
+              {projectContext?.rootPath && (
+                <span className="truncate text-[10px] text-zinc-500">{projectContext.rootPath}</span>
+              )}
+            </div>
+            {!selectedProjectId && (
+              <div className="mt-2 rounded border border-amber-900/60 bg-amber-950/20 px-2 py-1.5 text-[11px] text-amber-300">
+                Select a project to start chatting.
+              </div>
+            )}
+            {!hasMessages && selectedProjectId && (
               <div className="mt-2 grid grid-cols-1 gap-1.5">
                 {quickPrompts.map((item) => (
                   <button
@@ -295,6 +1031,11 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                 onClick={() => setActiveRightTab(tab)}
               >
                 {tab}
+                {tab === "Diff review" && diffFiles.length > 0 ? (
+                  <span className="ml-1 rounded bg-emerald-900/40 px-1 text-[10px] font-medium text-emerald-300">
+                    {diffFiles.length}
+                  </span>
+                ) : null}
               </button>
             ))}
           </div>
@@ -302,54 +1043,207 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
             {activeRightTab === "Diff review" && (
               <div className="space-y-3">
                 <div className="rounded border border-zinc-800 bg-zinc-900/50 px-2 py-1 text-[11px] text-zinc-500">
-                  Read-only review mode
+                  Shows <span className="text-zinc-400">writeProjectFile</span> results from this chat session.
+                  Reloading or opening old threads may not include tool details until history stores them.
                 </div>
-                {DIFF_CHANGES.map((change) => (
-                  <section key={change.file} className="rounded border border-zinc-800 bg-zinc-900/60">
-                    <header className="border-b border-zinc-800 px-2 py-1 text-xs font-mono text-zinc-300">
-                      {change.file}
-                    </header>
-                    <div className="space-y-1 p-2 font-mono text-[11px]">
-                      {change.lines.map((line, index) => (
-                        <div
-                          key={`${change.file}-${index}`}
-                          className={`rounded px-2 py-1 ${
-                            line.type === "added"
-                              ? "bg-emerald-950/30 text-emerald-300"
-                              : "bg-red-950/30 text-red-300"
-                          }`}
-                        >
-                          <span className="mr-2 inline-block w-3 font-bold">
-                            {line.type === "added" ? "+" : "-"}
-                          </span>
-                          {line.text}
+                {diffFiles.length === 0 ? (
+                  <div className="rounded border border-zinc-800 bg-zinc-900/40 px-2 py-2 text-[11px] text-zinc-500">
+                    No file changes yet. Switch to Agent mode and ask the model to edit a file.
+                  </div>
+                ) : (
+                  diffFiles.map((change) => (
+                    <section
+                      key={change.file}
+                      id={`diff-file-${encodeURIComponent(change.file)}`}
+                      className="rounded border border-zinc-800 bg-zinc-900/60"
+                    >
+                      <header className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-2 py-1 text-xs font-mono text-zinc-300">
+                        <span className="min-w-0 flex-1 truncate">{change.file}</span>
+                        <span className="shrink-0 text-[10px] font-sans text-emerald-400">+{change.linesAdded}</span>
+                        <span className="shrink-0 text-[10px] font-sans text-red-400">−{change.linesRemoved}</span>
+                      </header>
+                      {(change.detailUnavailable || change.changesTruncated) && (
+                        <div className="border-b border-zinc-800/80 px-2 py-1 text-[10px] text-amber-300/90">
+                          {change.detailUnavailable
+                            ? "Previous file was too large to load; counts may be incomplete. Open the file locally for a full diff."
+                            : "Diff preview truncated; totals above are complete."}
                         </div>
-                      ))}
-                    </div>
-                  </section>
-                ))}
+                      )}
+                      <div className="space-y-1 p-2 font-mono text-[11px]">
+                        {change.lines.length === 0 ? (
+                          <div className="text-[10px] text-zinc-500">
+                            {change.detailUnavailable
+                              ? "No inline preview."
+                              : "No line-level changes recorded (empty patch)."}
+                          </div>
+                        ) : (
+                          change.lines.map((line, index) => (
+                            <div
+                              key={`${change.file}-${index}`}
+                              className={`rounded px-2 py-1 ${
+                                line.type === "added"
+                                  ? "bg-emerald-950/30 text-emerald-300"
+                                  : "bg-red-950/30 text-red-300"
+                              }`}
+                            >
+                              <span className="mr-2 inline-block w-3 font-bold">
+                                {line.type === "added" ? "+" : "-"}
+                              </span>
+                              {line.text}
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </section>
+                  ))
+                )}
               </div>
             )}
             {activeRightTab === "Terminal" && (
-              <div className="rounded border border-zinc-800 bg-zinc-950/60 p-2 font-mono text-[11px] text-zinc-300">
-                {TERMINAL_LINES.map((line) => (
-                  <div key={line} className="mb-1 last:mb-0">
-                    {line}
+              <div className="space-y-2">
+                {terminalError && (
+                  <div className="rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 text-[11px] text-red-300">
+                    {terminalError}
                   </div>
-                ))}
+                )}
+                <div className="rounded border border-zinc-800 bg-zinc-950/60 p-2 font-mono text-[11px] text-zinc-300">
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words">
+                    {terminalOutput || "No terminal output yet."}
+                  </pre>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200"
+                    placeholder={
+                      selectedProjectId ? "Run command in selected project..." : "Select project first"
+                    }
+                    value={terminalCommand}
+                    onChange={(e) => setTerminalCommand(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void runTerminalCommand();
+                      }
+                    }}
+                    disabled={!selectedProjectId || isTerminalRunning}
+                  />
+                  <button
+                    className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                    onClick={() => void runTerminalCommand()}
+                    disabled={!selectedProjectId || isTerminalRunning || !terminalCommand.trim()}
+                  >
+                    {isTerminalRunning ? "Running..." : "Run"}
+                  </button>
+                </div>
               </div>
             )}
             {activeRightTab === "Project files" && (
               <div className="space-y-1 text-xs">
                 <div className="mb-1 text-[11px] uppercase tracking-wide text-zinc-500">Project explorer</div>
-                {PROJECT_FILE_TREE.map((node) => (
-                  <TreeNode key={node.name} node={node} depth={0} />
-                ))}
+                {isLoadingProjectFiles && (
+                  <div className="rounded border border-zinc-800 bg-zinc-900/60 px-2 py-1 text-[11px] text-zinc-500">
+                    Loading project files...
+                  </div>
+                )}
+                {projectFilesError && (
+                  <div className="rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 text-[11px] text-red-300">
+                    {projectFilesError}
+                  </div>
+                )}
+                {!isLoadingProjectFiles &&
+                  !projectFilesError &&
+                  projectFilesRoot?.children?.map((node) => (
+                    <TreeNode key={`${node.path}-${node.name}`} node={node} depth={0} />
+                  ))}
               </div>
             )}
           </div>
         </aside>
       </div>
+      {isAddingProject && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-2xl rounded-lg border border-zinc-700 bg-[#171a21] p-3 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="text-sm font-medium text-zinc-200">Select project folder</div>
+              <button
+                className="rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                onClick={() => setIsAddingProject(false)}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <input
+              className="mb-2 w-full rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-sm text-zinc-200"
+              placeholder="Project name"
+              value={newProjectName}
+              onChange={(e) => setNewProjectName(e.target.value)}
+            />
+            <div className="mb-2 flex items-center gap-2">
+              <button
+                className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+                onClick={() => void pickWithNativeDialog()}
+              >
+                Native picker
+              </button>
+              <button
+                className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800 disabled:opacity-40"
+                onClick={() => void loadFolders(folderParentPath ?? undefined)}
+                disabled={!folderParentPath || isLoadingFolders}
+              >
+                Up
+              </button>
+              <span className="truncate text-xs text-zinc-500">{folderBrowserPath || "Loading..."}</span>
+            </div>
+            {folderError && (
+              <div className="mb-2 rounded border border-red-900/70 bg-red-950/30 px-2 py-1 text-xs text-red-300">
+                {folderError}
+              </div>
+            )}
+            <div className="max-h-72 space-y-1 overflow-auto rounded border border-zinc-700 bg-zinc-950/60 p-2">
+              {folderEntries.map((entry) => (
+                <button
+                  key={entry.path}
+                  className={`w-full rounded border px-2 py-1.5 text-left text-sm ${
+                    selectedFolderPath === entry.path
+                      ? "border-blue-500/40 bg-blue-500/10 text-zinc-100"
+                      : "border-zinc-800 bg-zinc-900/50 text-zinc-300 hover:bg-zinc-800"
+                  }`}
+                  onClick={() => {
+                    setSelectedFolderPath(entry.path);
+                    if (!newProjectName.trim()) setNewProjectName(entry.name);
+                  }}
+                  onDoubleClick={() => void loadFolders(entry.path)}
+                >
+                  {entry.name}
+                </button>
+              ))}
+              {!isLoadingFolders && folderEntries.length === 0 && (
+                <div className="px-1 text-xs text-zinc-500">No folders found.</div>
+              )}
+            </div>
+            {selectedFolderPath && (
+              <div className="mt-2 rounded border border-zinc-800 bg-zinc-950/60 px-2 py-1 text-xs text-zinc-400">
+                {selectedFolderPath}
+              </div>
+            )}
+            <div className="mt-3 flex justify-end gap-2">
+              <button
+                className="rounded border border-zinc-700 px-3 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800"
+                onClick={() => setIsAddingProject(false)}
+              >
+                Cancel
+              </button>
+              <button
+                className="rounded border border-emerald-700/60 bg-emerald-600/10 px-3 py-1.5 text-xs text-emerald-200 disabled:opacity-40"
+                onClick={() => void addProject()}
+                disabled={isSavingProject || !newProjectName.trim() || !selectedFolderPath.trim()}
+              >
+                {isSavingProject ? "Adding..." : "Add project"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -392,12 +1286,8 @@ interface ConversationItem {
 
 interface ProjectConversations {
   project: string;
+  projectId: string;
   conversations: ConversationItem[];
-}
-
-interface DiffFile {
-  file: string;
-  lines: Array<{ type: "added" | "removed"; text: string }>;
 }
 
 interface FileNode {
@@ -410,4 +1300,29 @@ interface ChatViewProps {
   models: AvailableModel[];
   selectedModel: string;
   onModelChange: (id: string) => void;
+}
+
+function formatUpdatedAt(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "Unknown";
+  const deltaMs = Date.now() - date.getTime();
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (deltaMs < hour) {
+    const m = Math.max(1, Math.round(deltaMs / minute));
+    return `${m}m ago`;
+  }
+  if (deltaMs < day) {
+    const h = Math.round(deltaMs / hour);
+    return `${h}h ago`;
+  }
+  const d = Math.round(deltaMs / day);
+  return `${d}d ago`;
+}
+
+function deriveConversationTitle(text: string): string | null {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (!normalized) return null;
+  return normalized.slice(0, 60);
 }

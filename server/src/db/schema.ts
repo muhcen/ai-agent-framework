@@ -1,7 +1,21 @@
 import { integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
+export const projects = pgTable("projects", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  rootPath: text("root_path").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
 export const conversations = pgTable("conversations", {
   id: uuid("id").primaryKey().defaultRandom(),
+  projectId: text("project_id").notNull().default("default"),
+  title: text("title").notNull().default("New conversation"),
   sessionKey: text("session_key").notNull().unique(),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()

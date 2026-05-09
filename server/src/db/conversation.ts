@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, exists, sql } from "drizzle-orm";
 import { getDb } from "./client.js";
 import {
   conversations,
@@ -14,7 +14,10 @@ export type SessionMemoryState = {
   recentTopics: string[];
 };
 
-export async function getOrCreateConversation(sessionKey: string) {
+export async function getOrCreateConversation(
+  sessionKey: string,
+  options?: { projectId?: string; title?: string },
+) {
   const db = getDb();
   const existing = await db
     .select()
@@ -29,9 +32,11 @@ export async function getOrCreateConversation(sessionKey: string) {
       .where(eq(conversations.id, row.id));
     return row;
   }
+  const projectId = options?.projectId?.trim() || "default";
+  const title = options?.title?.trim() || "New conversation";
   const created = await db
     .insert(conversations)
-    .values({ sessionKey })
+    .values({ sessionKey, projectId, title })
     .returning();
   const conv = created[0];
   if (!conv) throw new Error("Failed to create conversation");
@@ -90,6 +95,96 @@ export async function listMessageRows(conversationId: string) {
     .orderBy(asc(messages.createdAt));
 }
 
+export async function listConversationsByProject(projectId: string) {
+  const db = getDb();
+  const lastMessageAt = sql<Date>`(
+    select max(${messages.createdAt})
+    from ${messages}
+    where ${messages.conversationId} = ${conversations.id}
+  )`;
+  return db
+    .select({
+      id: conversations.id,
+      projectId: conversations.projectId,
+      title: conversations.title,
+      sessionKey: conversations.sessionKey,
+      createdAt: conversations.createdAt,
+      updatedAt: conversations.updatedAt,
+    })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.projectId, projectId),
+        exists(
+          db
+            .select({ one: sql`1` })
+            .from(messages)
+            .where(eq(messages.conversationId, conversations.id)),
+        ),
+      ),
+    )
+    .orderBy(desc(lastMessageAt));
+}
+
+export async function createConversation(input: {
+  projectId: string;
+  title: string;
+  sessionKey: string;
+}) {
+  const db = getDb();
+  const created = await db
+    .insert(conversations)
+    .values({
+      projectId: input.projectId,
+      title: input.title,
+      sessionKey: input.sessionKey,
+    })
+    .returning();
+  const conv = created[0];
+  if (!conv) {
+    throw new Error("Failed to create conversation");
+  }
+  await db.insert(sessionMemories).values({
+    conversationId: conv.id,
+    facts: [],
+    recentTopics: [],
+  });
+  return conv;
+}
+
+export async function getConversationMessages(conversationId: string) {
+  const db = getDb();
+  return db
+    .select({
+      id: messages.id,
+      role: messages.role,
+      content: messages.content,
+      createdAt: messages.createdAt,
+    })
+    .from(messages)
+    .where(eq(messages.conversationId, conversationId))
+    .orderBy(asc(messages.createdAt));
+}
+
+export async function updateConversationTitleIfDefault(
+  conversationId: string,
+  nextTitle: string,
+): Promise<void> {
+  const db = getDb();
+  await db
+    .update(conversations)
+    .set({
+      title: nextTitle,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(conversations.id, conversationId),
+        eq(conversations.title, "New conversation"),
+      ),
+    );
+}
+
 export async function appendMessages(
   conversationId: string,
   rows: Array<{ role: "system" | "user" | "assistant"; content: string }>,
@@ -103,6 +198,10 @@ export async function appendMessages(
       content: r.content,
     })),
   );
+  await db
+    .update(conversations)
+    .set({ updatedAt: new Date() })
+    .where(eq(conversations.id, conversationId));
 }
 
 export async function createTicketDraft(
