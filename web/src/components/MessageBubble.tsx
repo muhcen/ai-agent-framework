@@ -24,15 +24,16 @@ function ToolInvocationBlock({ inv }: { inv: ToolInvocation }) {
   const state = inv.state;
 
   return (
-    <div
+    <details
       className={cn(
-        "rounded-lg border px-3 py-2 text-xs",
+        "rounded border px-2.5 py-2 text-xs",
         isSpecialist
-          ? "border-violet-500/40 bg-violet-950/35 text-violet-100"
-          : "border-zinc-600/60 bg-zinc-800/50 text-zinc-300",
+          ? "border-violet-500/30 bg-violet-500/5 text-violet-200"
+          : "border-zinc-700 bg-zinc-900/80 text-zinc-300",
       )}
+      open={state !== "result"}
     >
-      <div className="flex items-center gap-1.5 font-medium">
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 font-medium">
         <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
         <span>{meta.label}</span>
         {state !== "result" && (
@@ -41,18 +42,18 @@ function ToolInvocationBlock({ inv }: { inv: ToolInvocation }) {
         <span className="ml-auto font-normal text-[10px] uppercase tracking-wide opacity-60">
           {state === "partial-call" ? "preparing" : state === "call" ? "running" : "done"}
         </span>
-      </div>
+      </summary>
       {"args" in inv && inv.args != null && Object.keys(inv.args as object).length > 0 && (
-        <pre className="mt-2 max-h-32 overflow-auto rounded bg-black/20 p-2 font-mono text-[11px] opacity-90">
+        <pre className="mt-2 max-h-32 overflow-auto rounded border border-zinc-800 bg-black/30 p-2 font-mono text-[11px] opacity-90">
           {safeJson(inv.args, 1200)}
         </pre>
       )}
       {state === "result" && "result" in inv && (
-        <pre className="mt-2 max-h-48 overflow-auto rounded bg-black/25 p-2 font-mono text-[11px] text-zinc-200">
+        <pre className="mt-2 max-h-48 overflow-auto rounded border border-zinc-800 bg-black/30 p-2 font-mono text-[11px] text-zinc-200">
           {safeJson(inv.result)}
         </pre>
       )}
-    </div>
+    </details>
   );
 }
 
@@ -61,36 +62,29 @@ export function MessageBubble({ message }: MessageBubbleProps) {
 
   if (isUser) {
     return (
-      <div className={cn("flex gap-3 justify-end")}>
-        <div
-          className={cn(
-            "max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed shadow-sm",
-            "bg-zinc-100 text-zinc-900",
-          )}
-        >
-          <div className="whitespace-pre-wrap break-words">{message.content}</div>
+      <div className="rounded border border-blue-500/30 bg-blue-500/5 px-3 py-2">
+        <div className="mb-1 text-[10px] uppercase tracking-wide text-blue-300">Prompt</div>
+        <div className="whitespace-pre-wrap break-words font-mono text-xs text-zinc-100">
+          {message.content}
         </div>
       </div>
-    );
+    )
   }
 
   const parts = getMessageParts(message);
   const hasStructured = parts.some((p) => p.type !== "text" || (p.type === "text" && p.text));
 
   return (
-    <div className={cn("flex gap-3 justify-start")}>
-      <div className="mt-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-zinc-700 bg-zinc-800 text-xs font-medium text-zinc-300">
-        AI
+    <div className="rounded border border-zinc-700 bg-zinc-900/90 px-3 py-2">
+      <div className="mb-2 flex items-center justify-between text-[10px] uppercase tracking-wide">
+        <span className="text-zinc-400">Agent Response</span>
+        <span className="text-zinc-500">step {message.id.slice(0, 6)}</span>
       </div>
-      <div
-        className={cn(
-          "flex max-w-[88%] flex-col gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 px-4 py-3 text-sm leading-relaxed text-zinc-100 shadow-sm",
-        )}
-      >
+      <div className="flex flex-col gap-2">
         {parts.map((part, i) => {
           if (part.type === "text" && part.text?.trim()) {
             return (
-              <div key={i} className="whitespace-pre-wrap break-words">
+              <div key={i} className="whitespace-pre-wrap break-words font-mono text-xs text-zinc-100">
                 {part.text}
               </div>
             );
@@ -103,11 +97,13 @@ export function MessageBubble({ message }: MessageBubbleProps) {
           return null;
         })}
         {!hasStructured && !message.content && (
-          <span className="text-zinc-500 italic">…</span>
+          <span className="font-mono text-xs italic text-zinc-500">streaming...</span>
         )}
         {!parts.some((p) => p.type === "text" && p.text?.trim()) &&
           message.content?.trim() && (
-            <div className="whitespace-pre-wrap break-words">{message.content}</div>
+            <div className="whitespace-pre-wrap break-words font-mono text-xs text-zinc-100">
+              {message.content}
+            </div>
           )}
       </div>
     </div>

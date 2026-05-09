@@ -38,8 +38,8 @@ export function PromptInput({
       ref={formRef}
       onSubmit={onSubmit}
       className={cn(
-        "flex w-full items-end gap-2 rounded-2xl border border-zinc-800 bg-zinc-900 p-2",
-        "focus-within:ring-2 focus-within:ring-zinc-600",
+        "flex w-full items-end gap-2 rounded border border-zinc-700 bg-zinc-900/90 p-2",
+        "focus-within:border-blue-500/60 focus-within:ring-1 focus-within:ring-blue-500/40",
       )}
     >
       <textarea
@@ -50,7 +50,7 @@ export function PromptInput({
         placeholder={placeholder ?? "Send a message…"}
         rows={1}
         className={cn(
-          "flex-1 resize-none bg-transparent px-2 py-2 text-sm text-zinc-100 placeholder:text-zinc-500",
+          "flex-1 resize-none bg-transparent px-2 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500",
           "max-h-[200px] min-h-[44px] focus:outline-none disabled:cursor-not-allowed",
         )}
       />
