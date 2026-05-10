@@ -147,3 +147,18 @@ export function executeTerminalCommand(projectId: string, cwd: string, command: 
   });
 }
 
+/** Poll until the project terminal is idle or timeout (for agent/HTTP callers that need output). */
+export async function waitForTerminalCommandCompletion(
+  projectId: string,
+  options?: { pollMs?: number; timeoutMs?: number },
+): Promise<void> {
+  const pollMs = options?.pollMs ?? 80;
+  const timeoutMs = options?.timeoutMs ?? 130_000;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const s = sessions.get(projectId);
+    if (!s || !s.running) return;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+

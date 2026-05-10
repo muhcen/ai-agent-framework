@@ -1,13 +1,6 @@
 import { and, asc, desc, eq, exists, sql } from "drizzle-orm";
 import { getDb } from "./client.js";
-import {
-  conversations,
-  documentChunks,
-  documents,
-  messages,
-  sessionMemories,
-  supportTickets,
-} from "./schema.js";
+import { conversations, messages, sessionMemories } from "./schema.js";
 
 export type SessionMemoryState = {
   facts: string[];
@@ -202,103 +195,4 @@ export async function appendMessages(
     .update(conversations)
     .set({ updatedAt: new Date() })
     .where(eq(conversations.id, conversationId));
-}
-
-export async function createTicketDraft(
-  conversationId: string,
-  draft: {
-    requestId: string;
-    title: string;
-    description: string;
-    priority: "low" | "medium" | "high";
-  },
-): Promise<void> {
-  const db = getDb();
-  await db.insert(supportTickets).values({
-    conversationId,
-    requestId: draft.requestId,
-    status: "draft",
-    title: draft.title,
-    description: draft.description,
-    priority: draft.priority,
-  });
-}
-
-export async function findDraftByRequestId(
-  conversationId: string,
-  requestId: string,
-) {
-  const db = getDb();
-  const rows = await db
-    .select()
-    .from(supportTickets)
-    .where(
-      and(
-        eq(supportTickets.requestId, requestId),
-        eq(supportTickets.conversationId, conversationId),
-        eq(supportTickets.status, "draft"),
-      ),
-    )
-    .limit(1);
-  return rows[0];
-}
-
-export async function confirmTicket(
-  conversationId: string,
-  requestId: string,
-  ticketNumber: string,
-): Promise<boolean> {
-  const db = getDb();
-  const draft = await findDraftByRequestId(conversationId, requestId);
-  if (!draft) return false;
-  await db
-    .update(supportTickets)
-    .set({
-      status: "confirmed",
-      ticketNumber,
-      confirmedAt: new Date(),
-    })
-    .where(eq(supportTickets.requestId, requestId));
-  return true;
-}
-
-export async function insertDocumentWithChunk(input: {
-  slug: string;
-  title: string;
-  content: string;
-  chunkContent: string;
-  embedding: number[] | null;
-}): Promise<void> {
-  const db = getDb();
-  const docRows = await db
-    .insert(documents)
-    .values({
-      slug: input.slug,
-      title: input.title,
-      content: input.content,
-    })
-    .returning({ id: documents.id });
-  const doc = docRows[0];
-  if (!doc) return;
-  if (input.embedding && input.embedding.length > 0) {
-    await db.insert(documentChunks).values({
-      documentId: doc.id,
-      chunkIndex: 0,
-      content: input.chunkContent,
-      embedding: input.embedding,
-    });
-  } else {
-    await db.insert(documentChunks).values({
-      documentId: doc.id,
-      chunkIndex: 0,
-      content: input.chunkContent,
-      embedding: null,
-    });
-  }
-}
-
-export async function countDocuments(): Promise<number> {
-  const db = getDb();
-  const rows = await db.select({ id: documents.id }).from(documents);
-  return rows.length;
 }

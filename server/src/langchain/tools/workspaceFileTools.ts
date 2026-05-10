@@ -1,0 +1,76 @@
+import type { StructuredToolInterface } from "@langchain/core/tools";
+import { tool } from "langchain";
+import { z } from "zod";
+import {
+  listDir,
+  listProjectDirectorySchema,
+  readFileLimited,
+  readProjectFileSchema,
+  searchFiles,
+  searchProjectFilesSchema,
+  writeProjectFileFn,
+  writeProjectFileSchema,
+} from "../../projectWorkspaceTools.js";
+
+const MAX_READ_BYTES = 120_000;
+
+export function createWorkspaceFileTools(ctx: {
+  root: string;
+  allowWrites: boolean;
+}): StructuredToolInterface[] {
+  const root = ctx.root;
+  const tools: StructuredToolInterface[] = [
+    tool(
+      async (input: z.infer<typeof listProjectDirectorySchema>) =>
+        listDir(root, input.relativePath),
+      {
+        name: "listProjectDirectory",
+        description:
+          "List files and subfolders in a directory of the user's open project. Use relative paths from project root (e.g. '.' or 'server/src').",
+        schema: listProjectDirectorySchema,
+      },
+    ),
+    tool(
+      async (input: z.infer<typeof readProjectFileSchema>) =>
+        readFileLimited(root, input.relativePath, input.maxBytes ?? MAX_READ_BYTES),
+      {
+        name: "readProjectFile",
+        description:
+          "Read the contents of a text file in the user's project. Path is relative to project root. Large files are truncated.",
+        schema: readProjectFileSchema,
+      },
+    ),
+    tool(
+      async (input: z.infer<typeof searchProjectFilesSchema>) =>
+        searchFiles(
+          root,
+          input.query,
+          input.relativePath,
+          input.caseSensitive ?? false,
+        ),
+      {
+        name: "searchProjectFiles",
+        description:
+          "Search for a text substring across readable source files in the project. Use after listProjectDirectory when you need to locate symbols or strings.",
+        schema: searchProjectFilesSchema,
+      },
+    ),
+  ];
+
+  if (ctx.allowWrites) {
+    tools.push(
+      tool(
+        async (input: z.infer<typeof writeProjectFileSchema>) =>
+          writeProjectFileFn(root, input.relativePath, input.content),
+        {
+          name: "writeProjectFile",
+          description:
+            "Create or overwrite a text file in the project (Agent mode only). Path relative to project root. Creates parent directories if needed.",
+          schema: writeProjectFileSchema,
+        },
+      ),
+    );
+  }
+
+  return tools;
+}

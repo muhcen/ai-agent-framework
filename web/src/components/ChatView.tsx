@@ -8,8 +8,12 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
-import type { Message } from "@ai-sdk/react";
-import { getMessageParts } from "@ai-sdk/ui-utils";
+import {
+  DefaultChatTransport,
+  type UIMessage,
+  getToolName,
+  isToolUIPart,
+} from "ai";
 import {
   browseFolders,
   createProject,
@@ -31,12 +35,35 @@ import {
 import { MessageList } from "./MessageList";
 import { PromptInput } from "./PromptInput";
 import { ModelSelect } from "./ModelSelect";
-import { Circle, ChevronRight, FolderOpen, Play, Square, X } from "lucide-react";
+import {
+  Circle,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  FolderOpen,
+  Play,
+  Square,
+  Terminal,
+  X,
+} from "lucide-react";
+import { Tree, type NodeRendererProps } from "react-arborist";
 
 const PROJECT_SELECTION_KEY = "selected_project_id";
 const CHAT_MODE_KEY = "chat_mode";
 
 type ChatMode = "ask" | "agent";
+
+/** Strip common SGR ANSI sequences so log output stays readable without xterm. */
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;:]*m/g, "").replace(/\x1b\]8;;.*?\x1b\\/g, "");
+}
+
+function formatTerminalCwd(cwd: string | null, fallback: string | null): string {
+  const raw = cwd ?? fallback;
+  if (!raw) return "~";
+  const normalized = raw.replace(/\\/g, "/");
+  return normalized.length > 52 ? `…${normalized.slice(-50)}` : normalized;
+}
 
 interface DiffFile {
   file: string;
@@ -65,23 +92,15 @@ function toolResultToRecord(result: unknown): Record<string, unknown> | null {
 }
 
 /** Builds diff review data from assistant tool results (live session; DB history may not include tool parts). */
-function extractDiffFilesFromMessages(messages: Message[]): DiffFile[] {
+function extractDiffFilesFromMessages(messages: UIMessage[]): DiffFile[] {
   const byPath = new Map<string, DiffFile>();
   for (const msg of messages) {
     if (msg.role !== "assistant") continue;
-    let parts: ReturnType<typeof getMessageParts>;
-    try {
-      parts = getMessageParts(msg);
-    } catch {
-      continue;
-    }
-    for (const part of parts) {
-      if (part.type !== "tool-invocation") continue;
-      const inv = part.toolInvocation;
-      if (inv.toolName !== "writeProjectFile") continue;
-      if (inv.state !== "result") continue;
-      if (!("result" in inv) || inv.result == null) continue;
-      const rec = toolResultToRecord(inv.result);
+    for (const part of msg.parts) {
+      if (!isToolUIPart(part)) continue;
+      if (getToolName(part) !== "writeProjectFile") continue;
+      if (part.state !== "output-available") continue;
+      const rec = toolResultToRecord(part.output);
       if (!rec) continue;
       const rel = typeof rec.relativePath === "string" ? rec.relativePath : null;
       if (!rel) continue;
@@ -180,13 +199,28 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const [terminalCommand, setTerminalCommand] = useState("");
   const [terminalError, setTerminalError] = useState<string | null>(null);
   const [isTerminalRunning, setIsTerminalRunning] = useState(false);
+  const [terminalCwd, setTerminalCwd] = useState<string | null>(null);
+  const [terminalLastExitCode, setTerminalLastExitCode] = useState<number | null>(null);
+  const terminalScrollRef = useRef<HTMLDivElement>(null);
   const [chatMode, setChatMode] = useState<ChatMode>(() => {
     const stored = window.localStorage.getItem(CHAT_MODE_KEY);
     return stored === "agent" ? "agent" : "ask";
   });
+  const [input, setInput] = useState("");
 
   /** Conversation row exists in DB but may be omitted from sidebar until it has ≥1 message. */
   const sidebarPendingConvRef = useRef<SidebarPendingConversation | null>(null);
+
+  /**
+   * useChat keeps the first ChatTransport forever unless `id` changes. We refresh request fields here
+   * so projectId / session / model stay in sync when the user picks a project after mount.
+   */
+  const chatApiContextRef = useRef({
+    model: selectedModel,
+    sessionKey: "anonymous",
+    projectId: "",
+    mode: chatMode,
+  });
 
   const selectedConversations = conversationsByProject[selectedProjectId] ?? [];
   const selectedConversation: ConversationSummary | undefined =
@@ -209,6 +243,13 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       }
       return undefined;
     })();
+
+  chatApiContextRef.current = {
+    model: selectedModel,
+    sessionKey: selectedConversation?.sessionKey ?? "anonymous",
+    projectId: selectedProjectId,
+    mode: chatMode,
+  };
 
   const reloadConversations = useCallback(
     async (options?: { quiet?: boolean }) => {
@@ -262,20 +303,48 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     [projects, selectedProjectId],
   );
 
-  const { messages, input, handleInputChange, handleSubmit, isLoading, status, stop, error, setMessages } =
-    useChat({
-      api: "/api/chat",
-      body: {
-        model: selectedModel,
-        sessionId: selectedConversation?.sessionKey ?? "anonymous",
-        ...(selectedProjectId ? { projectId: selectedProjectId } : {}),
-        mode: chatMode,
-      },
-      maxSteps: 5,
-      onFinish: () => {
-        void reloadConversations({ quiet: true });
-      },
-    });
+  const transport = useMemo(
+    () =>
+      new DefaultChatTransport({
+        api: "/api/chat",
+        prepareSendMessagesRequest: ({
+          body,
+          id,
+          messages,
+          trigger,
+          messageId,
+        }) => {
+          const ctx = chatApiContextRef.current;
+          return {
+            body: {
+              ...body,
+              model: ctx.model,
+              sessionId: ctx.sessionKey,
+              ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+              mode: ctx.mode,
+              id,
+              messages,
+              trigger,
+              messageId,
+            },
+          };
+        },
+      }),
+    [],
+  );
+
+  const { messages, sendMessage, status, stop, error, setMessages } = useChat({
+    transport,
+    onFinish: () => {
+      void reloadConversations({ quiet: true });
+    },
+  });
+
+  const isLoading = status === "submitted" || status === "streaming";
+
+  const handleInputChange = useCallback((e: ChangeEvent<HTMLTextAreaElement>) => {
+    setInput(e.target.value);
+  }, []);
 
   const diffFiles = useMemo(() => extractDiffFilesFromMessages(messages), [messages]);
   const diffTotals = useMemo(
@@ -449,11 +518,10 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       try {
         const rows = await fetchConversationMessages(selectedConversationId);
         if (cancelled) return;
-        const parsed: Message[] = rows.map((row) => ({
+        const parsed: UIMessage[] = rows.map((row) => ({
           id: row.id,
-          role: row.role,
-          content: row.content,
-          createdAt: new Date(row.createdAt),
+          role: row.role as "user" | "assistant",
+          parts: [{ type: "text" as const, text: row.content }],
         }));
         setMessages(parsed);
       } catch (err) {
@@ -507,6 +575,8 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     terminalOffsetRef.current = 0;
     setTerminalError(null);
     setIsTerminalRunning(false);
+    setTerminalCwd(null);
+    setTerminalLastExitCode(null);
   }, [selectedProjectId]);
 
   useEffect(() => {
@@ -525,6 +595,8 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
         }
         terminalOffsetRef.current = out.nextOffset;
         setIsTerminalRunning(out.running);
+        setTerminalCwd(out.cwd);
+        setTerminalLastExitCode(out.lastExitCode);
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err);
@@ -542,6 +614,13 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       window.clearInterval(id);
     };
   }, [activeRightTab, selectedProjectId]);
+
+  useEffect(() => {
+    if (activeRightTab !== "Terminal") return;
+    const el = terminalScrollRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeRightTab, terminalOutput, isTerminalRunning]);
 
   const createConversation = async () => {
     if (!activeProjectId) return;
@@ -569,6 +648,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   };
 
   const handleSubmitWithTitle = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
     const nextTitle = deriveConversationTitle(input);
     if (nextTitle && selectedConversationId) {
       const pend = sidebarPendingConvRef.current;
@@ -584,7 +664,10 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
         ),
       }));
     }
-    handleSubmit(e);
+    const text = input.trim();
+    if (!text) return;
+    void sendMessage({ text });
+    setInput("");
   };
 
   const loadFolders = async (nextPath?: string) => {
@@ -738,6 +821,11 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     groups.sort((a, b) => b._projectSort - a._projectSort);
     return groups.map(({ _projectSort: _s, ...g }) => g);
   }, [conversationsByProject, projects]);
+  const selectedProjectName =
+    projects.find((p) => p.id === selectedProjectId)?.name ?? "project";
+  const terminalPromptPath = formatTerminalCwd(terminalCwd, projectContext?.rootPath ?? null);
+  const terminalDisplayText = stripAnsi(terminalOutput);
+
   const quickPrompts = [
     "Audit this repository for risky SQL usage",
     "Create a patch preview for PromptInput improvements",
@@ -1004,11 +1092,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                   <button
                     key={item}
                     className="rounded border border-zinc-800 bg-zinc-900/70 px-2 py-1.5 text-left text-[11px] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                    onClick={() =>
-                      handleInputChange({
-                        target: { value: item },
-                      } as ChangeEvent<HTMLTextAreaElement>)
-                    }
+                    onClick={() => setInput(item)}
                   >
                     {item}
                   </button>
@@ -1039,7 +1123,13 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
               </button>
             ))}
           </div>
-          <div className="min-h-0 flex-1 overflow-auto p-3">
+          <div
+            className={`min-h-0 flex-1 p-3 ${
+              activeRightTab === "Terminal"
+                ? "flex flex-col overflow-hidden"
+                : "overflow-auto"
+            }`}
+          >
             {activeRightTab === "Diff review" && (
               <div className="space-y-3">
                 <div className="rounded border border-zinc-800 bg-zinc-900/50 px-2 py-1 text-[11px] text-zinc-500">
@@ -1100,40 +1190,101 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
               </div>
             )}
             {activeRightTab === "Terminal" && (
-              <div className="space-y-2">
+              <div className="flex min-h-0 flex-1 flex-col gap-2">
                 {terminalError && (
-                  <div className="rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 text-[11px] text-red-300">
+                  <div className="shrink-0 rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 font-mono text-[11px] text-red-300">
                     {terminalError}
                   </div>
                 )}
-                <div className="rounded border border-zinc-800 bg-zinc-950/60 p-2 font-mono text-[11px] text-zinc-300">
-                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words">
-                    {terminalOutput || "No terminal output yet."}
-                  </pre>
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    className="flex-1 rounded border border-zinc-700 bg-zinc-900 px-2 py-1.5 font-mono text-xs text-zinc-200"
-                    placeholder={
-                      selectedProjectId ? "Run command in selected project..." : "Select project first"
-                    }
-                    value={terminalCommand}
-                    onChange={(e) => setTerminalCommand(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void runTerminalCommand();
-                      }
-                    }}
-                    disabled={!selectedProjectId || isTerminalRunning}
-                  />
-                  <button
-                    className="rounded border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
-                    onClick={() => void runTerminalCommand()}
-                    disabled={!selectedProjectId || isTerminalRunning || !terminalCommand.trim()}
+                <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-[#3c3c3c] bg-[#1e1e1e] shadow-[0_12px_40px_rgba(0,0,0,0.45)] ring-1 ring-black/30">
+                  <div className="flex h-8 shrink-0 items-center gap-2 border-b border-[#2d2d2d] bg-[#2d2d2d] px-2">
+                    <span className="flex gap-1.5 pl-1" aria-hidden>
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#ff5f57]" />
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#febc2e]" />
+                      <span className="h-2.5 w-2.5 rounded-full bg-[#28c840]" />
+                    </span>
+                    <div className="flex min-w-0 flex-1 items-center justify-center gap-1.5 text-[11px] text-[#cccccc]">
+                      <Terminal className="h-3.5 w-3.5 shrink-0 opacity-70" aria-hidden />
+                      <span className="truncate font-medium">
+                        {selectedProjectId ? selectedProjectName : "Shell"}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[#858585]">— bash</span>
+                    </div>
+                    <button
+                      type="button"
+                      title="Copy output"
+                      className="shrink-0 rounded p-1 text-[#cccccc] hover:bg-[#3c3c3c] disabled:opacity-30"
+                      disabled={!terminalDisplayText.trim()}
+                      onClick={() => {
+                        void navigator.clipboard.writeText(terminalDisplayText);
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" aria-hidden />
+                    </button>
+                  </div>
+                  <div
+                    ref={terminalScrollRef}
+                    className="min-h-0 flex-1 overflow-auto px-3 py-2 font-mono text-[12px] leading-[1.45] text-[#d4d4d4]"
                   >
-                    {isTerminalRunning ? "Running..." : "Run"}
-                  </button>
+                    <pre className="whitespace-pre-wrap break-words">
+                      {terminalDisplayText ? (
+                        terminalDisplayText
+                      ) : (
+                        <span className="text-[#6a9955]">
+                          {selectedProjectId
+                            ? "# Output from shell commands appears here. Type below and press Enter."
+                            : "# Select a project to run commands in its root directory."}
+                        </span>
+                      )}
+                    </pre>
+                  </div>
+                  <div className="shrink-0 border-t border-[#2d2d2d] bg-[#252526] px-2 py-1.5">
+                    <div className="mb-1 flex items-center gap-2 font-mono text-[10px] text-[#858585]">
+                      <span
+                        className="min-w-0 truncate"
+                        title={terminalCwd ?? projectContext?.rootPath ?? ""}
+                      >
+                        {selectedProjectId ? terminalPromptPath : "—"}
+                      </span>
+                      <span className="shrink-0">·</span>
+                      <span className="shrink-0">
+                        {isTerminalRunning ? (
+                          <span className="text-[#cca700]">running…</span>
+                        ) : terminalLastExitCode !== null ? (
+                          <span
+                            className={
+                              terminalLastExitCode === 0
+                                ? "text-[#89d185]"
+                                : "text-[#f48771]"
+                            }
+                          >
+                            exit {terminalLastExitCode}
+                          </span>
+                        ) : (
+                          "idle"
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 font-mono text-[12px]">
+                      <span className="shrink-0 select-none text-[#c586c0]">$</span>
+                      <input
+                        className="min-w-0 flex-1 border-0 bg-transparent text-[#d4d4d4] outline-none placeholder:text-[#6a6a6a] disabled:opacity-50"
+                        placeholder={selectedProjectId ? "" : "Select a project first…"}
+                        value={terminalCommand}
+                        onChange={(e) => setTerminalCommand(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            void runTerminalCommand();
+                          }
+                        }}
+                        disabled={!selectedProjectId || isTerminalRunning}
+                        spellCheck={false}
+                        autoComplete="off"
+                        aria-label="Shell command"
+                      />
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -1150,11 +1301,9 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                     {projectFilesError}
                   </div>
                 )}
-                {!isLoadingProjectFiles &&
-                  !projectFilesError &&
-                  projectFilesRoot?.children?.map((node) => (
-                    <TreeNode key={`${node.path}-${node.name}`} node={node} depth={0} />
-                  ))}
+                {!isLoadingProjectFiles && !projectFilesError && (
+                  <ProjectFilesTree nodes={projectFilesRoot?.children ?? []} />
+                )}
               </div>
             )}
           </div>
@@ -1248,32 +1397,67 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   );
 }
 
-function TreeNode({ node, depth }: { node: FileNode; depth: number }) {
-  const indent = depth * 12;
-  const hasChildren = node.kind === "folder" && node.children && node.children.length > 0;
+function ProjectFilesTree({ nodes }: { nodes: ProjectFileNode[] }) {
+  if (nodes.length === 0) {
+    return (
+      <div className="rounded border border-zinc-800 bg-zinc-900/40 px-2 py-2 text-[11px] text-zinc-500">
+        No files found.
+      </div>
+    );
+  }
 
   return (
-    <div>
-      <div
-        className="mb-0.5 flex items-center rounded px-1.5 py-1 text-zinc-300 hover:bg-zinc-800/60"
-        style={{ paddingLeft: `${indent + 8}px` }}
+    <div className="h-[520px] rounded border border-zinc-800 bg-zinc-900/30">
+      <Tree<ProjectFileNode>
+        data={nodes}
+        idAccessor="path"
+        childrenAccessor={(node) => (node.kind === "folder" ? node.children ?? null : null)}
+        rowHeight={28}
+        indent={16}
+        overscanCount={8}
+        openByDefault={false}
+        disableMultiSelection
+        disableDrag
+        disableDrop
+        disableEdit
+        paddingTop={4}
+        paddingBottom={4}
       >
-        {node.kind === "folder" ? (
+        {ProjectFileNodeRow}
+      </Tree>
+    </div>
+  );
+}
+
+function ProjectFileNodeRow({ node, style }: NodeRendererProps<ProjectFileNode>) {
+  const isFolder = node.data.kind === "folder";
+
+  return (
+    <div style={style} className="px-1">
+      <div
+        className="flex h-7 items-center rounded px-1.5 text-zinc-300 hover:bg-zinc-800/60"
+        onClick={() => {
+          if (isFolder) {
+            node.toggle();
+          }
+        }}
+      >
+        {isFolder ? (
           <>
-            <ChevronRight className="mr-1 h-3 w-3 shrink-0 text-zinc-500" />
-            <span className="font-medium text-zinc-200">{node.name}</span>
+            {node.isOpen ? (
+              <ChevronDown className="mr-1 h-3 w-3 shrink-0 text-zinc-500" />
+            ) : (
+              <ChevronRight className="mr-1 h-3 w-3 shrink-0 text-zinc-500" />
+            )}
+            <span className="truncate font-medium text-zinc-200">{node.data.name}</span>
           </>
         ) : (
           <>
             <span className="mr-2 inline-block w-3 text-zinc-500">•</span>
-            <span className="font-mono text-[11px] text-zinc-400">{node.name}</span>
+            <span className="truncate font-mono text-[11px] text-zinc-400">{node.data.name}</span>
           </>
         )}
       </div>
-      {hasChildren &&
-        node.children?.map((child) => (
-          <TreeNode key={`${node.name}-${child.name}`} node={child} depth={depth + 1} />
-        ))}
     </div>
   );
 }
@@ -1288,12 +1472,6 @@ interface ProjectConversations {
   project: string;
   projectId: string;
   conversations: ConversationItem[];
-}
-
-interface FileNode {
-  name: string;
-  kind: "file" | "folder";
-  children?: FileNode[];
 }
 
 interface ChatViewProps {

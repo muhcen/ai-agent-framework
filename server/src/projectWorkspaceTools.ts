@@ -2,7 +2,6 @@ import path from "node:path";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
-import { tool } from "ai";
 import { z } from "zod";
 import { computeTextLineDiff } from "./writeDiff.js";
 
@@ -83,7 +82,7 @@ function relativePathHasIgnoredSegment(relativePath: string): boolean {
   return parts.some((p) => IGNORED_DIRS.has(p));
 }
 
-const writeProjectFileSchema = z.object({
+export const writeProjectFileSchema = z.object({
   relativePath: z
     .string()
     .min(1)
@@ -91,7 +90,7 @@ const writeProjectFileSchema = z.object({
   content: z.string().max(MAX_WRITE_BYTES).describe("Full new file contents (UTF-8)"),
 });
 
-async function writeProjectFileFn(
+export async function writeProjectFileFn(
   projectRoot: string,
   relativePath: string,
   content: string,
@@ -170,19 +169,19 @@ async function writeProjectFileFn(
   };
 }
 
-const listProjectDirectorySchema = z.object({
+export const listProjectDirectorySchema = z.object({
   relativePath: z
     .string()
     .optional()
     .describe("Directory relative to project root (e.g. '.' or 'server/src')"),
 });
 
-const readProjectFileSchema = z.object({
+export const readProjectFileSchema = z.object({
   relativePath: z.string().min(1).describe("File path relative to project root"),
   maxBytes: z.number().int().min(1).max(MAX_READ_BYTES).optional(),
 });
 
-const searchProjectFilesSchema = z.object({
+export const searchProjectFilesSchema = z.object({
   query: z.string().min(1).describe("Plain text to search for (substring match)"),
   relativePath: z
     .string()
@@ -191,7 +190,7 @@ const searchProjectFilesSchema = z.object({
   caseSensitive: z.boolean().optional(),
 });
 
-async function listDir(
+export async function listDir(
   projectRoot: string,
   relativePath?: string,
 ): Promise<{
@@ -229,7 +228,7 @@ async function listDir(
   };
 }
 
-async function readFileLimited(
+export async function readFileLimited(
   projectRoot: string,
   relativePath: string,
   maxBytes = MAX_READ_BYTES,
@@ -280,7 +279,7 @@ function isProbablyTextFile(filePath: string): boolean {
   return false;
 }
 
-async function searchFiles(
+export async function searchFiles(
   projectRoot: string,
   query: string,
   scopeRelative?: string,
@@ -361,50 +360,3 @@ async function searchFiles(
   return { matches, filesScanned, truncated };
 }
 
-export function createProjectWorkspaceTools(
-  projectRoot: string,
-  options: { allowWrites?: boolean } = {},
-) {
-  const readOnlyTools = {
-    listProjectDirectory: tool({
-      description:
-        "List files and subfolders in a directory of the user's open project. Use relative paths from project root (e.g. '.' or 'server/src').",
-      parameters: listProjectDirectorySchema,
-      execute: async (input) => listDir(projectRoot, input.relativePath),
-    }),
-    readProjectFile: tool({
-      description:
-        "Read the contents of a text file in the user's project. Path is relative to project root. Large files are truncated.",
-      parameters: readProjectFileSchema,
-      execute: async (input) =>
-        readFileLimited(projectRoot, input.relativePath, input.maxBytes ?? MAX_READ_BYTES),
-    }),
-    searchProjectFiles: tool({
-      description:
-        "Search for a text substring across readable source files in the project. Use after listProjectDirectory when you need to locate symbols or strings.",
-      parameters: searchProjectFilesSchema,
-      execute: async (input) =>
-        searchFiles(
-          projectRoot,
-          input.query,
-          input.relativePath,
-          input.caseSensitive ?? false,
-        ),
-    }),
-  };
-
-  if (!options.allowWrites) {
-    return readOnlyTools;
-  }
-
-  return {
-    ...readOnlyTools,
-    writeProjectFile: tool({
-      description:
-        "Create or overwrite a text file in the project (Agent mode only). Path relative to project root. Creates parent directories if needed.",
-      parameters: writeProjectFileSchema,
-      execute: async (input) =>
-        writeProjectFileFn(projectRoot, input.relativePath, input.content),
-    }),
-  };
-}

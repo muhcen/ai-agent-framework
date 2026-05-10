@@ -2,7 +2,7 @@
   "name": "ai-agent-framework-demo",
   "private": true,
   "version": "0.1.0",
-  "description": "Multi-model AI chat demo built with Vercel AI SDK, Express, React, and Tailwind.",
+  "description": "Multi-model AI chat demo: LangChain agents, AI SDK UI streaming, Express, React, and Tailwind.",
   "scripts": {
     "dev": "concurrently -n server,web -c blue,green --kill-others-on-fail \"pnpm --filter server dev\" \"pnpm --filter web dev\"",
     "build": "pnpm --filter server build && pnpm --filter web build",

@@ -1,0 +1,47 @@
+import { z } from "zod";
+
+export const chatBodySchema = z.object({
+  id: z.string().optional(),
+  trigger: z.enum(["submit-message", "regenerate-message"]).optional(),
+  messageId: z.string().optional(),
+  model: z.string().min(1),
+  sessionId: z.string().min(1).optional(),
+  projectId: z.string().trim().min(1).optional(),
+  mode: z.enum(["ask", "agent"]).optional().default("ask"),
+  messages: z.array(z.record(z.unknown())).min(1),
+  system: z.string().optional(),
+});
+
+export const createConversationSchema = z.object({
+  title: z.string().trim().min(1).max(120).optional(),
+  sessionKey: z.string().trim().min(1).max(200).optional(),
+});
+
+export const createProjectSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  rootPath: z.string().trim().min(1),
+});
+
+export const folderBrowseQuerySchema = z.object({
+  path: z.string().trim().optional(),
+});
+
+export const projectFilesQuerySchema = z.object({
+  depth: z.coerce.number().int().min(1).max(6).optional(),
+});
+
+export const projectParamsSchema = z.object({
+  projectId: z.string().trim().min(1),
+});
+
+export const conversationParamsSchema = z.object({
+  conversationId: z.string().uuid(),
+});
+
+export const terminalExecSchema = z.object({
+  command: z.string().trim().min(1).max(500),
+});
+
+export const terminalOutputQuerySchema = z.object({
+  offset: z.coerce.number().int().min(0).optional(),
+});

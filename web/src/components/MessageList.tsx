@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
-import type { Message } from "@ai-sdk/react";
+import type { UIMessage } from "ai";
 import { MessageBubble } from "./MessageBubble";
 
 interface MessageListProps {
-  messages: Message[];
+  messages: UIMessage[];
   isLoading: boolean;
   status?: "submitted" | "streaming" | "ready" | "error";
 }
@@ -38,8 +38,8 @@ export function MessageList({ messages, isLoading, status }: MessageListProps) {
         <div className="flex items-center gap-2 rounded border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-[11px] text-zinc-500">
           <span className="inline-flex h-2 w-2 animate-pulse rounded-full bg-violet-400" />
           {status === "submitted"
-            ? "Lead orchestrator is starting…"
-            : "Lead orchestrator or specialists are working…"}
+            ? "Assistant is starting…"
+            : "Assistant is working…"}
         </div>
       )}
       <div ref={bottomRef} />
