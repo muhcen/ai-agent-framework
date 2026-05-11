@@ -1,4 +1,4 @@
-import { jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import { integer, jsonb, pgTable, text, timestamp, uuid } from "drizzle-orm/pg-core";
 
 export const projects = pgTable("projects", {
   id: text("id").primaryKey(),
@@ -40,6 +40,24 @@ export const messages = pgTable("messages", {
     .references(() => conversations.id, { onDelete: "cascade" }),
   role: text("role", { enum: ["system", "user", "assistant"] }).notNull(),
   content: text("content").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
+export const conversationFileDiffs = pgTable("conversation_file_diffs", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  conversationId: uuid("conversation_id")
+    .notNull()
+    .references(() => conversations.id, { onDelete: "cascade" }),
+  relativePath: text("relative_path").notNull(),
+  linesAdded: integer("lines_added").notNull(),
+  linesRemoved: integer("lines_removed").notNull(),
+  unifiedDiff: text("unified_diff").notNull(),
+  previousContent: text("previous_content"),
+  status: text("status", { enum: ["pending", "kept", "undone"] })
+    .notNull()
+    .default("pending"),
   createdAt: timestamp("created_at", { withTimezone: true })
     .notNull()
     .defaultNow(),

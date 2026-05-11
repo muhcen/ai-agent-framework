@@ -7,6 +7,14 @@ export type ChatToolsContext = {
   projectId: string | null;
   projectRoot: string | null;
   allowWrites: boolean;
+  approveRiskyActions: boolean;
+  onWriteProjectFile?: (payload: {
+    relativePath: string;
+    linesAdded: number;
+    linesRemoved: number;
+    unifiedDiff: string;
+    previousContent: string | null;
+  }) => Promise<void> | void;
 };
 
 export function createChatLangchainTools(
@@ -19,6 +27,8 @@ export function createChatLangchainTools(
       ...createWorkspaceFileTools({
         root: ctx.projectRoot,
         allowWrites: ctx.allowWrites,
+        approveRiskyActions: ctx.approveRiskyActions,
+        onWriteProjectFile: ctx.onWriteProjectFile,
       }),
     );
   }
@@ -28,6 +38,7 @@ export function createChatLangchainTools(
       ...createTerminalSessionTools({
         projectId: ctx.projectId,
         projectRoot: ctx.projectRoot,
+        approveRiskyActions: ctx.approveRiskyActions,
       }),
     );
   }

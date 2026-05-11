@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { guardCommand } from "./commandGuard.js";
 
 type Session = {
   projectId: string;
@@ -64,19 +65,55 @@ export function getTerminalOutput(projectId: string, offset = 0) {
   };
 }
 
-export function executeTerminalCommand(projectId: string, cwd: string, command: string) {
-  const session = getOrCreateTerminalSession(projectId, cwd);
+export function executeTerminalCommand(
+  projectId: string,
+  workspaceRoot: string,
+  command: string,
+  options?: { confirmRisky?: boolean },
+) {
+  const session = getOrCreateTerminalSession(projectId, workspaceRoot);
+  // Recover from stale lock state if a prior process already exited/crashed.
+  if (session.running && !session.child) {
+    session.running = false;
+  }
   if (session.running) {
     throw new Error("A command is already running in this project terminal.");
   }
+
+  const guard = guardCommand({
+    command,
+    workspaceRoot,
+    cwd: session.cwd,
+    confirmRisky: Boolean(options?.confirmRisky),
+  });
+  if (guard.kind === "deny") {
+    console.warn("[terminal] blocked command", {
+      projectId,
+      command,
+      cwd: session.cwd,
+      reason: guard.message,
+    });
+    throw new Error(guard.message);
+  }
+  console.info("[terminal] executing command", {
+    projectId,
+    command,
+    cwd: guard.resolvedCwd,
+    riskReasons: guard.riskReasons,
+    confirmed: Boolean(options?.confirmRisky),
+  });
+
   session.running = true;
   appendOutput(session, `\n$ ${command}\n`);
+  if (guard.riskReasons.length > 0) {
+    appendOutput(session, `[risk confirmed: ${guard.riskReasons.join(", ")}]\n`);
+  }
 
   let child: ChildProcess;
   try {
-    child = spawn(command, {
-      cwd,
-      shell: true,
+    child = spawn(guard.executable, guard.args, {
+      cwd: guard.resolvedCwd,
+      shell: false,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -119,7 +156,7 @@ export function executeTerminalCommand(projectId: string, cwd: string, command: 
       /* ignore */
     }
     setTimeout(() => {
-      if (!finished && session.child === child && !child.killed) {
+      if (!finished && session.child === child) {
         try {
           child.kill("SIGKILL");
         } catch {

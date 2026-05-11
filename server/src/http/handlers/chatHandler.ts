@@ -94,6 +94,14 @@ export async function handleChatPost(
       projectId: workspaceProject?.id ?? null,
       projectRoot: workspaceProject?.rootPath ?? null,
       allowWrites: chatMode === "agent",
+      approveRiskyActions: parsed.data.approveRiskyActions === true,
+      onWriteProjectFile: async (payload) => {
+        try {
+          await PostgresConversationStore.appendConversationFileDiff(conversationId, payload);
+        } catch (e) {
+          console.error("[chat] persist file diff:", e);
+        }
+      },
     });
 
     const agent = createAgent({

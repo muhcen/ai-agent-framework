@@ -37,6 +37,17 @@ export interface ConversationMessage {
   createdAt: string;
 }
 
+export interface ConversationDiff {
+  id: string;
+  relativePath: string;
+  linesAdded: number;
+  linesRemoved: number;
+  unifiedDiff: string;
+  status: "pending" | "kept" | "undone";
+  canUndo: boolean;
+  createdAt: string;
+}
+
 export async function fetchModels(): Promise<AvailableModel[]> {
   const res = await fetch("/api/models");
   if (!res.ok) {
@@ -126,14 +137,32 @@ export interface TerminalOutput {
 export async function execProjectTerminalCommand(
   projectId: string,
   command: string,
+  options?: { confirmRisky?: boolean },
 ): Promise<void> {
   const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/terminal/exec`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ command }),
+    body: JSON.stringify({ command, confirmRisky: options?.confirmRisky === true }),
   });
   if (!res.ok) {
-    throw new Error(`Failed to execute command (${res.status})`);
+    let payload: unknown = null;
+    try {
+      payload = await res.json();
+    } catch {
+      /* ignore */
+    }
+    const rec =
+      payload && typeof payload === "object" && !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : null;
+    const error = typeof rec?.error === "string" ? rec.error : `Failed to execute command (${res.status})`;
+    const requiresConfirmation = rec?.requiresConfirmation === true;
+    if (requiresConfirmation) {
+      const e = new Error(error) as Error & { requiresConfirmation?: boolean };
+      e.requiresConfirmation = true;
+      throw e;
+    }
+    throw new Error(error);
   }
 }
 
@@ -197,4 +226,48 @@ export async function fetchConversationMessages(
   }
   const data = (await res.json()) as { messages: ConversationMessage[] };
   return data.messages;
+}
+
+export async function fetchConversationDiffs(
+  conversationId: string,
+): Promise<ConversationDiff[]> {
+  const res = await fetch(`/api/conversations/${encodeURIComponent(conversationId)}/diffs`);
+  if (!res.ok) {
+    throw new Error(`Failed to load conversation diffs (${res.status})`);
+  }
+  const data = (await res.json()) as { diffs: ConversationDiff[] };
+  return data.diffs;
+}
+
+export async function keepConversationDiff(
+  conversationId: string,
+  diffId: string,
+): Promise<void> {
+  const res = await fetch(
+    `/api/conversations/${encodeURIComponent(conversationId)}/diffs/${encodeURIComponent(diffId)}/keep`,
+    { method: "POST" },
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to keep diff (${res.status})`);
+  }
+}
+
+export async function undoConversationDiff(
+  conversationId: string,
+  diffId: string,
+): Promise<void> {
+  const res = await fetch(
+    `/api/conversations/${encodeURIComponent(conversationId)}/diffs/${encodeURIComponent(diffId)}/undo`,
+    { method: "POST" },
+  );
+  if (!res.ok) {
+    let message = `Failed to undo diff (${res.status})`;
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (payload?.error) message = payload.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(message);
+  }
 }

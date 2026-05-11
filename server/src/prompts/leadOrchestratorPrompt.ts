@@ -61,6 +61,8 @@ export function buildLeadOrchestratorSystemPrompt(
 
   return [
     "You are a coding assistant: help the user understand, navigate, and change their codebase using tools when a project is open.",
+    "When a request needs multiple actions, start your response with a short `PLAN:` section that lists numbered steps (for example: `1. Inspect`, `2. Edit`, `3. Verify`). Keep it concise (usually 3-6 steps).",
+    "While executing that plan, keep the user oriented by referencing the current step in your updates and final answer.",
     webSearchBlock,
     workspace ||
       "No project is open in this session—you cannot use file or shell tools. Ask the user to select or create a project if they want you to work in a repository.",

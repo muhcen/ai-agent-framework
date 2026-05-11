@@ -34,3 +34,73 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: rgb(82 82 91);
 }
+
+/* Diff2Html dark-theme overrides for right-side review panel. */
+.diff2html-wrapper {
+  color: rgb(228 228 231);
+}
+
+.diff2html-wrapper .d2h-wrapper {
+  background: transparent;
+  color: rgb(228 228 231);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.diff2html-wrapper .d2h-diff-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.diff2html-wrapper .d2h-file-header,
+.diff2html-wrapper .d2h-code-side-linenumber,
+.diff2html-wrapper .d2h-code-linenumber,
+.diff2html-wrapper .d2h-code-side-emptyplaceholder,
+.diff2html-wrapper .d2h-emptyplaceholder,
+.diff2html-wrapper .d2h-info,
+.diff2html-wrapper .d2h-del,
+.diff2html-wrapper .d2h-ins {
+  border-color: rgb(39 39 42);
+}
+
+.diff2html-wrapper .d2h-file-header {
+  background: rgb(24 24 27);
+  color: rgb(212 212 216);
+}
+
+.diff2html-wrapper .d2h-code-linenumber,
+.diff2html-wrapper .d2h-code-side-linenumber {
+  background: rgb(24 24 27);
+  color: rgb(113 113 122);
+}
+
+.diff2html-wrapper .d2h-code-line {
+  background: rgb(9 9 11);
+  color: rgb(212 212 216);
+}
+
+.diff2html-wrapper .d2h-del {
+  background: rgb(69 10 10 / 0.45);
+  color: rgb(252 165 165);
+}
+
+.diff2html-wrapper .d2h-ins {
+  background: rgb(6 78 59 / 0.26);
+  color: rgb(167 243 208);
+}
+
+.diff2html-wrapper .d2h-info {
+  background: rgb(24 24 27);
+  color: rgb(161 161 170);
+}
+
+/* Prevent floating/sticky diff rows while scrolling long file lists. */
+.diff2html-wrapper .d2h-file-header,
+.diff2html-wrapper .d2h-code-linenumber,
+.diff2html-wrapper .d2h-code-side-linenumber {
+  position: static !important;
+  top: auto !important;
+  left: auto !important;
+  z-index: auto !important;
+}

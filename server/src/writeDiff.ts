@@ -1,4 +1,4 @@
-import { diffLines } from "diff";
+import { createTwoFilesPatch, diffLines } from "diff";
 
 /** Max +/- lines stored in tool result for UI (counts stay exact). */
 export const MAX_TOOL_DIFF_CHANGE_ROWS = 450;
@@ -50,4 +50,20 @@ export function computeTextLineDiff(prev: string, next: string): {
     changes,
     changesTruncated: total > MAX_TOOL_DIFF_CHANGE_ROWS,
   };
+}
+
+export function computeUnifiedDiff(
+  relativePath: string,
+  prev: string,
+  next: string,
+): string {
+  return createTwoFilesPatch(
+    `a/${relativePath}`,
+    `b/${relativePath}`,
+    prev,
+    next,
+    "before",
+    "after",
+    { context: 3 },
+  );
 }

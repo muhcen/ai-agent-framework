@@ -4,7 +4,7 @@ import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/pro
 import { createInterface } from "node:readline";
 import { pathExists, remove } from "fs-extra";
 import { z } from "zod";
-import { computeTextLineDiff } from "./writeDiff.js";
+import { computeTextLineDiff, computeUnifiedDiff } from "./writeDiff.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -110,11 +110,13 @@ export async function writeProjectFileFn(
   relativePath: string;
   bytesWritten: number;
   created: boolean;
+  previousContent: string | null;
   diff: {
     linesAdded: number;
     linesRemoved: number;
     changes: Array<{ type: "added" | "removed"; text: string }>;
     changesTruncated: boolean;
+    unifiedDiff: string;
   };
 }> {
   if (relativePathHasIgnoredSegment(relativePath)) {
@@ -169,14 +171,20 @@ export async function writeProjectFileFn(
         linesRemoved: 0,
         changes: [] as Array<{ type: "added" | "removed"; text: string }>,
         changesTruncated: true,
+        unifiedDiff: computeUnifiedDiff(finalRel, "", content),
         detailUnavailable: true as const,
       }
-    : { ...computeTextLineDiff(previousText, content), detailUnavailable: false as const };
+    : {
+        ...computeTextLineDiff(previousText, content),
+        unifiedDiff: computeUnifiedDiff(finalRel, previousText, content),
+        detailUnavailable: false as const,
+      };
 
   return {
     relativePath: finalRel,
     bytesWritten: byteLen,
     created,
+    previousContent: created ? null : previousText,
     diff,
   };
 }

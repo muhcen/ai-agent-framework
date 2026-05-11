@@ -19,14 +19,18 @@ import {
   createProject,
   createProjectConversation,
   execProjectTerminalCommand,
+  fetchConversationDiffs,
+  keepConversationDiff,
   fetchProjectTerminalOutput,
   fetchProjectFiles,
   fetchConversationMessages,
   fetchProjectContext,
   fetchProjectConversations,
   fetchProjects,
+  undoConversationDiff,
   type AvailableModel,
   type ConversationSummary,
+  type ConversationDiff,
   type FolderEntry,
   type ProjectFileNode,
   type ProjectSummary,
@@ -47,6 +51,8 @@ import {
   X,
 } from "lucide-react";
 import { Tree, type NodeRendererProps } from "react-arborist";
+import * as Diff2Html from "diff2html";
+import "diff2html/bundles/css/diff2html.min.css";
 
 const PROJECT_SELECTION_KEY = "selected_project_id";
 const CHAT_MODE_KEY = "chat_mode";
@@ -66,9 +72,12 @@ function formatTerminalCwd(cwd: string | null, fallback: string | null): string 
 }
 
 interface DiffFile {
+  id?: string;
   file: string;
   linesAdded: number;
   linesRemoved: number;
+  unifiedDiff: string | null;
+  canUndo?: boolean;
   lines: Array<{ type: "added" | "removed"; text: string }>;
   changesTruncated?: boolean;
   detailUnavailable?: boolean;
@@ -111,6 +120,7 @@ function extractDiffFilesFromMessages(messages: UIMessage[]): DiffFile[] {
       const linesRemoved = typeof d.linesRemoved === "number" ? d.linesRemoved : 0;
       const changesTruncated = d.changesTruncated === true;
       const detailUnavailable = d.detailUnavailable === true;
+      const unifiedDiff = typeof d.unifiedDiff === "string" && d.unifiedDiff.trim() ? d.unifiedDiff : null;
       const lines: Array<{ type: "added" | "removed"; text: string }> = [];
       const changesIn = d.changes;
       if (Array.isArray(changesIn)) {
@@ -126,6 +136,7 @@ function extractDiffFilesFromMessages(messages: UIMessage[]): DiffFile[] {
         file: rel,
         linesAdded,
         linesRemoved,
+        unifiedDiff,
         lines,
         changesTruncated,
         detailUnavailable,
@@ -133,6 +144,22 @@ function extractDiffFilesFromMessages(messages: UIMessage[]): DiffFile[] {
     }
   }
   return Array.from(byPath.values()).sort((a, b) => a.file.localeCompare(b.file));
+}
+
+function mapStoredDiffsToFiles(diffs: ConversationDiff[]): DiffFile[] {
+  return diffs
+    .map((d) => ({
+      id: d.id,
+      file: d.relativePath,
+      linesAdded: d.linesAdded,
+      linesRemoved: d.linesRemoved,
+      unifiedDiff: d.unifiedDiff,
+      canUndo: d.canUndo,
+      lines: [],
+      changesTruncated: false,
+      detailUnavailable: false,
+    }))
+    .sort((a, b) => a.file.localeCompare(b.file));
 }
 
 type SidebarPendingConversation = {
@@ -207,6 +234,8 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     return stored === "agent" ? "agent" : "ask";
   });
   const [input, setInput] = useState("");
+  const [storedDiffFiles, setStoredDiffFiles] = useState<DiffFile[]>([]);
+  const [diffActionInFlight, setDiffActionInFlight] = useState<string | null>(null);
 
   /** Conversation row exists in DB but may be omitted from sidebar until it has ≥1 message. */
   const sidebarPendingConvRef = useRef<SidebarPendingConversation | null>(null);
@@ -221,6 +250,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     projectId: "",
     mode: chatMode,
   });
+  const oneShotRiskApprovalRef = useRef(false);
 
   const selectedConversations = conversationsByProject[selectedProjectId] ?? [];
   const selectedConversation: ConversationSummary | undefined =
@@ -315,19 +345,22 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
           messageId,
         }) => {
           const ctx = chatApiContextRef.current;
-          return {
+          const request = {
             body: {
               ...body,
               model: ctx.model,
               sessionId: ctx.sessionKey,
               ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
               mode: ctx.mode,
+              approveRiskyActions: oneShotRiskApprovalRef.current,
               id,
               messages,
               trigger,
               messageId,
             },
           };
+          oneShotRiskApprovalRef.current = false;
+          return request;
         },
       }),
     [],
@@ -346,7 +379,37 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     setInput(e.target.value);
   }, []);
 
-  const diffFiles = useMemo(() => extractDiffFilesFromMessages(messages), [messages]);
+  const handleRiskyActionDecision = useCallback(
+    (payload: { tool: string; risk: string; input: Record<string, unknown> }, allow: boolean) => {
+      if (allow) {
+        // Apply approval for this immediate follow-up turn only.
+        oneShotRiskApprovalRef.current = true;
+        const instruction =
+          `Human approved risky action. Execute exactly this now:\n` +
+          `${JSON.stringify(payload, null, 2)}`;
+        void sendMessage({ text: instruction });
+        return;
+      }
+      void sendMessage({
+        text:
+          `Human denied risky action. Do not execute it.\n` +
+          `Denied action:\n${JSON.stringify(payload, null, 2)}`,
+      });
+    },
+    [sendMessage],
+  );
+
+  const liveDiffFiles = useMemo(() => extractDiffFilesFromMessages(messages), [messages]);
+  const diffFiles = useMemo(() => {
+    const byPath = new Map<string, DiffFile>();
+    for (const row of storedDiffFiles) {
+      byPath.set(row.file, row);
+    }
+    for (const row of liveDiffFiles) {
+      byPath.set(row.file, row);
+    }
+    return Array.from(byPath.values()).sort((a, b) => a.file.localeCompare(b.file));
+  }, [storedDiffFiles, liveDiffFiles]);
   const diffTotals = useMemo(
     () => ({
       added: diffFiles.reduce((s, f) => s + f.linesAdded, 0),
@@ -355,6 +418,65 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     }),
     [diffFiles],
   );
+
+  const loadStoredDiffs = useCallback(async (conversationId: string) => {
+    const rows = await fetchConversationDiffs(conversationId);
+    setStoredDiffFiles(mapStoredDiffsToFiles(rows));
+  }, []);
+
+  const handleKeepDiff = useCallback(
+    async (diff: DiffFile) => {
+      if (!selectedConversationId || !diff.id) return;
+      setDiffActionInFlight(diff.id);
+      try {
+        await keepConversationDiff(selectedConversationId, diff.id);
+        await loadStoredDiffs(selectedConversationId);
+      } finally {
+        setDiffActionInFlight(null);
+      }
+    },
+    [loadStoredDiffs, selectedConversationId],
+  );
+
+  const handleUndoDiff = useCallback(
+    async (diff: DiffFile) => {
+      if (!selectedConversationId || !diff.id) return;
+      setDiffActionInFlight(diff.id);
+      try {
+        await undoConversationDiff(selectedConversationId, diff.id);
+        await loadStoredDiffs(selectedConversationId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setTerminalError(message);
+      } finally {
+        setDiffActionInFlight(null);
+      }
+    },
+    [loadStoredDiffs, selectedConversationId],
+  );
+
+  useEffect(() => {
+    if (!selectedConversationId) {
+      setStoredDiffFiles([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const rows = await fetchConversationDiffs(selectedConversationId);
+        if (!cancelled) {
+          setStoredDiffFiles(mapStoredDiffsToFiles(rows));
+        }
+      } catch {
+        if (!cancelled) {
+          setStoredDiffFiles([]);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedConversationId]);
 
   const activeProjectId = selectedProjectId;
   const activeBranch = projectContext?.branch ?? "unknown";
@@ -842,6 +964,29 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       await execProjectTerminalCommand(selectedProjectId, cmd);
       setTerminalCommand("");
     } catch (err) {
+      const requiresConfirmation =
+        typeof err === "object" &&
+        err !== null &&
+        "requiresConfirmation" in err &&
+        (err as { requiresConfirmation?: boolean }).requiresConfirmation === true;
+      if (requiresConfirmation) {
+        const approved = window.confirm(
+          `This command is high risk and needs your approval:\n\n${cmd}\n\nDo you want to run it?`,
+        );
+        if (!approved) {
+          setTerminalError("Command cancelled by user.");
+          return;
+        }
+        try {
+          await execProjectTerminalCommand(selectedProjectId, cmd, { confirmRisky: true });
+          setTerminalCommand("");
+          return;
+        } catch (retryErr) {
+          const retryMessage = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          setTerminalError(retryMessage);
+          return;
+        }
+      }
       const message = err instanceof Error ? err.message : String(err);
       setTerminalError(message);
     }
@@ -965,7 +1110,12 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
             </button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto">
-            <MessageList messages={messages} isLoading={isLoading} status={status} />
+            <MessageList
+              messages={messages}
+              isLoading={isLoading}
+              status={status}
+              onRiskyActionDecision={handleRiskyActionDecision}
+            />
           </div>
           <div className="border-t border-zinc-800 px-3 py-3">
             {error && (
@@ -1141,17 +1291,47 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                     No file changes yet. Switch to Agent mode and ask the model to edit a file.
                   </div>
                 ) : (
-                  diffFiles.map((change) => (
-                    <section
+                  diffFiles.map((change, idx) => (
+                    <details
                       key={change.file}
                       id={`diff-file-${encodeURIComponent(change.file)}`}
-                      className="rounded border border-zinc-800 bg-zinc-900/60"
+                      className="group rounded border border-zinc-800 bg-zinc-900/60"
+                      open={idx === 0}
                     >
-                      <header className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-2 py-1 text-xs font-mono text-zinc-300">
+                      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 border-b border-zinc-800 px-2 py-1 text-xs font-mono text-zinc-300">
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-500 transition-transform group-open:rotate-90" />
                         <span className="min-w-0 flex-1 truncate">{change.file}</span>
                         <span className="shrink-0 text-[10px] font-sans text-emerald-400">+{change.linesAdded}</span>
                         <span className="shrink-0 text-[10px] font-sans text-red-400">−{change.linesRemoved}</span>
-                      </header>
+                        {change.id && (
+                          <span className="ml-1 inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              className="rounded border border-zinc-700 bg-zinc-900/80 px-1.5 py-0.5 text-[10px] text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+                              disabled={diffActionInFlight === change.id}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void handleKeepDiff(change);
+                              }}
+                            >
+                              Keep
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded border border-amber-700/50 bg-amber-900/20 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-800/30 disabled:opacity-50"
+                              disabled={diffActionInFlight === change.id || !change.canUndo}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                void handleUndoDiff(change);
+                              }}
+                            >
+                              Undo
+                            </button>
+                          </span>
+                        )}
+                      </summary>
                       {(change.detailUnavailable || change.changesTruncated) && (
                         <div className="border-b border-zinc-800/80 px-2 py-1 text-[10px] text-amber-300/90">
                           {change.detailUnavailable
@@ -1159,8 +1339,10 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                             : "Diff preview truncated; totals above are complete."}
                         </div>
                       )}
-                      <div className="space-y-1 p-2 font-mono text-[11px]">
-                        {change.lines.length === 0 ? (
+                      <div className="max-h-72 space-y-1 overflow-auto p-2 font-mono text-[11px]">
+                        {change.unifiedDiff ? (
+                          <Diff2HtmlView unifiedDiff={change.unifiedDiff} />
+                        ) : change.lines.length === 0 ? (
                           <div className="text-[10px] text-zinc-500">
                             {change.detailUnavailable
                               ? "No inline preview."
@@ -1184,7 +1366,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                           ))
                         )}
                       </div>
-                    </section>
+                    </details>
                   ))
                 )}
               </div>
@@ -1503,4 +1685,23 @@ function deriveConversationTitle(text: string): string | null {
   const normalized = text.replace(/\s+/g, " ").trim();
   if (!normalized) return null;
   return normalized.slice(0, 60);
+}
+
+function Diff2HtmlView({ unifiedDiff }: { unifiedDiff: string }) {
+  const diffHtml = useMemo(
+    () =>
+      Diff2Html.html(unifiedDiff, {
+        drawFileList: false,
+        matching: "none",
+        outputFormat: "line-by-line",
+      }),
+    [unifiedDiff],
+  );
+
+  return (
+    <div
+      className="diff2html-wrapper overflow-x-auto rounded bg-zinc-950/70 p-2"
+      dangerouslySetInnerHTML={{ __html: diffHtml }}
+    />
+  );
 }

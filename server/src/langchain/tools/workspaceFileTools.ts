@@ -19,6 +19,14 @@ const MAX_READ_BYTES = 120_000;
 export function createWorkspaceFileTools(ctx: {
   root: string;
   allowWrites: boolean;
+  approveRiskyActions: boolean;
+  onWriteProjectFile?: (payload: {
+    relativePath: string;
+    linesAdded: number;
+    linesRemoved: number;
+    unifiedDiff: string;
+    previousContent: string | null;
+  }) => Promise<void> | void;
 }): StructuredToolInterface[] {
   const root = ctx.root;
   const tools: StructuredToolInterface[] = [
@@ -62,8 +70,19 @@ export function createWorkspaceFileTools(ctx: {
   if (ctx.allowWrites) {
     tools.push(
       tool(
-        async (input: z.infer<typeof writeProjectFileSchema>) =>
-          writeProjectFileFn(root, input.relativePath, input.content),
+        async (input: z.infer<typeof writeProjectFileSchema>) => {
+          const result = await writeProjectFileFn(root, input.relativePath, input.content);
+          if (ctx.onWriteProjectFile) {
+            await ctx.onWriteProjectFile({
+              relativePath: result.relativePath,
+              linesAdded: result.diff.linesAdded,
+              linesRemoved: result.diff.linesRemoved,
+              unifiedDiff: result.diff.unifiedDiff,
+              previousContent: result.previousContent,
+            });
+          }
+          return result;
+        },
         {
           name: "writeProjectFile",
           description:
@@ -72,8 +91,21 @@ export function createWorkspaceFileTools(ctx: {
         },
       ),
       tool(
-        async (input: z.infer<typeof deleteProjectPathSchema>) =>
-          deleteProjectPathFn(root, input.relativePath, input.recursive ?? false),
+        async (input: z.infer<typeof deleteProjectPathSchema>) => {
+          if (!ctx.approveRiskyActions) {
+            const approvalPayload = {
+              type: "risky-action-required",
+              tool: "deleteProjectPath",
+              risk: "delete",
+              input,
+            };
+            throw new Error(
+              `RISKY_ACTION_REQUIRED::${JSON.stringify(approvalPayload)}\n` +
+                "This action needs human approval in chat.",
+            );
+          }
+          return deleteProjectPathFn(root, input.relativePath, input.recursive ?? false);
+        },
         {
           name: "deleteProjectPath",
           description:

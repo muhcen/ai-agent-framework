@@ -7,6 +7,7 @@ export const chatBodySchema = z.object({
   model: z.string().min(1),
   sessionId: z.string().min(1).optional(),
   projectId: z.string().trim().min(1).optional(),
+  approveRiskyActions: z.boolean().optional(),
   mode: z.enum(["ask", "agent"]).optional().default("ask"),
   messages: z.array(z.record(z.unknown())).min(1),
   system: z.string().optional(),
@@ -38,8 +39,14 @@ export const conversationParamsSchema = z.object({
   conversationId: z.string().uuid(),
 });
 
+export const conversationDiffParamsSchema = z.object({
+  conversationId: z.string().uuid(),
+  diffId: z.string().uuid(),
+});
+
 export const terminalExecSchema = z.object({
   command: z.string().trim().min(1).max(500),
+  confirmRisky: z.boolean().optional(),
 });
 
 export const terminalOutputQuerySchema = z.object({

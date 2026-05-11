@@ -6,9 +6,18 @@ interface MessageListProps {
   messages: UIMessage[];
   isLoading: boolean;
   status?: "submitted" | "streaming" | "ready" | "error";
+  onRiskyActionDecision?: (
+    payload: { tool: string; risk: string; input: Record<string, unknown> },
+    allow: boolean,
+  ) => void;
 }
 
-export function MessageList({ messages, isLoading, status }: MessageListProps) {
+export function MessageList({
+  messages,
+  isLoading,
+  status,
+  onRiskyActionDecision,
+}: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -28,11 +37,21 @@ export function MessageList({ messages, isLoading, status }: MessageListProps) {
 
   const busy =
     status === "submitted" || status === "streaming" || isLoading;
+  const lastAssistantIndex = messages.reduce(
+    (last, msg, idx) => (msg.role === "assistant" ? idx : last),
+    -1,
+  );
 
   return (
     <div className="flex flex-col gap-2 p-3">
-      {messages.map((m) => (
-        <MessageBubble key={m.id} message={m} />
+      {messages.map((m, idx) => (
+        <MessageBubble
+          key={m.id}
+          message={m}
+          isActiveAssistantMessage={m.role === "assistant" && idx === lastAssistantIndex}
+          streamStatus={status}
+          onRiskyActionDecision={onRiskyActionDecision}
+        />
       ))}
       {busy && (
         <div className="flex items-center gap-2 rounded border border-zinc-800 bg-zinc-900/70 px-2 py-1 text-[11px] text-zinc-500">

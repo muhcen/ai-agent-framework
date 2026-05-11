@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir, stat } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
 import type { Express, NextFunction, Request, Response } from "express";
@@ -17,9 +17,11 @@ import {
   getTerminalOutput,
 } from "../terminalSessions.js";
 import { listModels, ModelError } from "../models.js";
+import { resolveInsideProject } from "../projectWorkspaceTools.js";
 import { getProjectContext, readProjectTree, slugifyProjectId } from "./domainHelpers.js";
 import { handleChatPost } from "./handlers/chatHandler.js";
 import {
+  conversationDiffParamsSchema,
   conversationParamsSchema,
   createConversationSchema,
   createProjectSchema,
@@ -160,17 +162,18 @@ export function registerRoutes(app: Express): void {
       return;
     }
     const command = bodyParsed.data.command;
-    const lowered = command.toLowerCase();
-    if (lowered.includes("rm -rf /") || lowered.includes("mkfs")) {
-      res.status(400).json({ error: "Command is blocked for safety." });
-      return;
-    }
     try {
       getOrCreateTerminalSession(project.id, project.rootPath);
-      executeTerminalCommand(project.id, project.rootPath, command);
+      executeTerminalCommand(project.id, project.rootPath, command, {
+        confirmRisky: bodyParsed.data.confirmRisky,
+      });
       res.status(202).json({ accepted: true });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      if (message.includes("requires explicit confirmation")) {
+        res.status(409).json({ error: message, requiresConfirmation: true });
+        return;
+      }
       res.status(409).json({ error: message });
     }
   });
@@ -304,6 +307,88 @@ export function registerRoutes(app: Express): void {
     );
     res.json({ messages });
   });
+
+  app.get("/api/conversations/:conversationId/diffs", async (req: Request, res: Response) => {
+    const parsed = conversationParamsSchema.safeParse(req.params);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.flatten() });
+      return;
+    }
+    const diffs = await PostgresConversationStore.listLatestConversationFileDiffs(
+      parsed.data.conversationId,
+    );
+    res.json({ diffs });
+  });
+
+  app.post(
+    "/api/conversations/:conversationId/diffs/:diffId/keep",
+    async (req: Request, res: Response) => {
+      const parsed = conversationDiffParamsSchema.safeParse(req.params);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.flatten() });
+        return;
+      }
+      const diff = await PostgresConversationStore.getConversationFileDiffById(
+        parsed.data.conversationId,
+        parsed.data.diffId,
+      );
+      if (!diff) {
+        res.status(404).json({ error: "Diff not found" });
+        return;
+      }
+      await PostgresConversationStore.markConversationFileDiffStatus(
+        parsed.data.conversationId,
+        parsed.data.diffId,
+        "kept",
+      );
+      res.json({ ok: true });
+    },
+  );
+
+  app.post(
+    "/api/conversations/:conversationId/diffs/:diffId/undo",
+    async (req: Request, res: Response) => {
+      const parsed = conversationDiffParamsSchema.safeParse(req.params);
+      if (!parsed.success) {
+        res.status(400).json({ error: parsed.error.flatten() });
+        return;
+      }
+      const conversation = await PostgresConversationStore.getConversationById(
+        parsed.data.conversationId,
+      );
+      if (!conversation) {
+        res.status(404).json({ error: "Conversation not found" });
+        return;
+      }
+      const project = await getProjectById(conversation.projectId);
+      if (!project) {
+        res.status(404).json({ error: "Project not found" });
+        return;
+      }
+      const diff = await PostgresConversationStore.getConversationFileDiffById(
+        parsed.data.conversationId,
+        parsed.data.diffId,
+      );
+      if (!diff) {
+        res.status(404).json({ error: "Diff not found" });
+        return;
+      }
+      const resolved = await resolveInsideProject(project.rootPath, diff.relativePath);
+      if (diff.previousContent === null) {
+        // File was created by this diff; undo removes it.
+        await rm(resolved.absolute, { force: true });
+      } else {
+        await mkdir(path.dirname(resolved.absolute), { recursive: true });
+        await writeFile(resolved.absolute, diff.previousContent, "utf8");
+      }
+      await PostgresConversationStore.markConversationFileDiffStatus(
+        parsed.data.conversationId,
+        parsed.data.diffId,
+        "undone",
+      );
+      res.json({ ok: true, relativePath: diff.relativePath });
+    },
+  );
 
   app.post("/api/chat", handleChatPost);
 

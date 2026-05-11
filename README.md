@@ -57,6 +57,7 @@ The model dropdown only shows models whose provider has a key configured. Models
 | Model | Provider | Env key |
 |---|---|---|
 | `gpt-4o` | OpenAI | `OPENAI_API_KEY` |
+| `gpt-5.5` | OpenAI | `OPENAI_API_KEY` |
 | `gpt-4o-mini` | OpenAI | `OPENAI_API_KEY` |
 | `claude-3-5-sonnet` | Anthropic | `ANTHROPIC_API_KEY` |
 | `claude-3-5-haiku` | Anthropic | `ANTHROPIC_API_KEY` |

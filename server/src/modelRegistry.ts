@@ -1,5 +1,6 @@
 export type ModelId =
   | "gpt-4o"
+  | "gpt-5.5"
   | "gpt-4o-mini"
   | "claude-3-5-sonnet"
   | "claude-3-5-haiku"
@@ -24,6 +25,13 @@ export const MODEL_SPECS: readonly ModelSpec[] = [
     provider: "openai",
     envKey: "OPENAI_API_KEY",
     providerModelId: "gpt-4o",
+  },
+  {
+    id: "gpt-5.5",
+    label: "GPT-5.5",
+    provider: "openai",
+    envKey: "OPENAI_API_KEY",
+    providerModelId: "gpt-5.5",
   },
   {
     id: "gpt-4o-mini",

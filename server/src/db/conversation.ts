@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, exists, sql } from "drizzle-orm";
 import { getDb } from "./client.js";
-import { conversations, messages, sessionMemories } from "./schema.js";
+import { conversationFileDiffs, conversations, messages, sessionMemories } from "./schema.js";
 
 export type SessionMemoryState = {
   facts: string[];
@@ -191,6 +191,117 @@ export async function appendMessages(
       content: r.content,
     })),
   );
+  await db
+    .update(conversations)
+    .set({ updatedAt: new Date() })
+    .where(eq(conversations.id, conversationId));
+}
+
+export async function appendConversationFileDiff(
+  conversationId: string,
+  row: {
+    relativePath: string;
+    linesAdded: number;
+    linesRemoved: number;
+    unifiedDiff: string;
+    previousContent: string | null;
+  },
+): Promise<void> {
+  const db = getDb();
+  await db.insert(conversationFileDiffs).values({
+    conversationId,
+    relativePath: row.relativePath,
+    linesAdded: row.linesAdded,
+    linesRemoved: row.linesRemoved,
+    unifiedDiff: row.unifiedDiff,
+    previousContent: row.previousContent,
+    status: "pending",
+  });
+  await db
+    .update(conversations)
+    .set({ updatedAt: new Date() })
+    .where(eq(conversations.id, conversationId));
+}
+
+export async function listLatestConversationFileDiffs(conversationId: string): Promise<
+  Array<{
+    id: string;
+    relativePath: string;
+    linesAdded: number;
+    linesRemoved: number;
+    unifiedDiff: string;
+    status: "pending" | "kept" | "undone";
+    canUndo: boolean;
+    createdAt: Date;
+  }>
+> {
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: conversationFileDiffs.id,
+      relativePath: conversationFileDiffs.relativePath,
+      linesAdded: conversationFileDiffs.linesAdded,
+      linesRemoved: conversationFileDiffs.linesRemoved,
+      unifiedDiff: conversationFileDiffs.unifiedDiff,
+      previousContent: conversationFileDiffs.previousContent,
+      status: conversationFileDiffs.status,
+      createdAt: conversationFileDiffs.createdAt,
+    })
+    .from(conversationFileDiffs)
+    .where(eq(conversationFileDiffs.conversationId, conversationId))
+    .orderBy(desc(conversationFileDiffs.createdAt));
+
+  const latestByPath = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    if (row.status !== "pending") continue;
+    if (!latestByPath.has(row.relativePath)) {
+      latestByPath.set(row.relativePath, row);
+    }
+  }
+  return Array.from(latestByPath.values())
+    .map((row) => ({
+      id: row.id,
+      relativePath: row.relativePath,
+      linesAdded: row.linesAdded,
+      linesRemoved: row.linesRemoved,
+      unifiedDiff: row.unifiedDiff,
+      status: row.status,
+      canUndo: true,
+      createdAt: row.createdAt,
+    }))
+    .sort((a, b) => a.relativePath.localeCompare(b.relativePath));
+}
+
+export async function getConversationById(conversationId: string) {
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function getConversationFileDiffById(conversationId: string, diffId: string) {
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(conversationFileDiffs)
+    .where(and(eq(conversationFileDiffs.id, diffId), eq(conversationFileDiffs.conversationId, conversationId)))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+export async function markConversationFileDiffStatus(
+  conversationId: string,
+  diffId: string,
+  status: "kept" | "undone",
+): Promise<void> {
+  const db = getDb();
+  await db
+    .update(conversationFileDiffs)
+    .set({ status })
+    .where(and(eq(conversationFileDiffs.id, diffId), eq(conversationFileDiffs.conversationId, conversationId)));
   await db
     .update(conversations)
     .set({ updatedAt: new Date() })
