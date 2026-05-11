@@ -2,6 +2,7 @@ import path from "node:path";
 import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { pathExists, remove } from "fs-extra";
 import { z } from "zod";
 import { computeTextLineDiff } from "./writeDiff.js";
 
@@ -90,6 +91,17 @@ export const writeProjectFileSchema = z.object({
   content: z.string().max(MAX_WRITE_BYTES).describe("Full new file contents (UTF-8)"),
 });
 
+export const deleteProjectPathSchema = z.object({
+  relativePath: z
+    .string()
+    .min(1)
+    .describe("File or folder path relative to project root (e.g. server/src/foo.ts)"),
+  recursive: z
+    .boolean()
+    .optional()
+    .describe("Required for deleting folders; also allows deleting non-empty folders."),
+});
+
 export async function writeProjectFileFn(
   projectRoot: string,
   relativePath: string,
@@ -167,6 +179,48 @@ export async function writeProjectFileFn(
     created,
     diff,
   };
+}
+
+export async function deleteProjectPathFn(
+  projectRoot: string,
+  relativePath: string,
+  recursive = false,
+): Promise<{
+  relativePath: string;
+  deleted: boolean;
+  kind: "file" | "folder" | "missing";
+}> {
+  if (relativePathHasIgnoredSegment(relativePath)) {
+    throw new Error("Cannot delete under ignored paths (e.g. node_modules, .git).");
+  }
+  const { absolute, rootReal } = await resolveInsideProject(projectRoot, relativePath);
+  const finalRel = toRelative(rootReal, absolute);
+  if (relativePathHasIgnoredSegment(finalRel)) {
+    throw new Error("Resolved path is under an ignored directory.");
+  }
+
+  let kind: "file" | "folder" = "file";
+  try {
+    const st = await stat(absolute);
+    kind = st.isDirectory() ? "folder" : "file";
+    if (kind === "folder" && !recursive) {
+      throw new Error("Refusing to delete a folder without recursive=true.");
+    }
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") {
+      return { relativePath: finalRel, deleted: false, kind: "missing" };
+    }
+    throw e;
+  }
+
+  await remove(absolute);
+  const stillExists = await pathExists(absolute);
+  if (stillExists) {
+    throw new Error("Delete verification failed: path still exists after delete.");
+  }
+
+  return { relativePath: finalRel, deleted: true, kind };
 }
 
 export const listProjectDirectorySchema = z.object({

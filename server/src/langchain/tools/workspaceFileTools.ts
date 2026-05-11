@@ -2,6 +2,8 @@ import type { StructuredToolInterface } from "@langchain/core/tools";
 import { tool } from "langchain";
 import { z } from "zod";
 import {
+  deleteProjectPathFn,
+  deleteProjectPathSchema,
   listDir,
   listProjectDirectorySchema,
   readFileLimited,
@@ -67,6 +69,16 @@ export function createWorkspaceFileTools(ctx: {
           description:
             "Create or overwrite a text file in the project (Agent mode only). Path relative to project root. Creates parent directories if needed.",
           schema: writeProjectFileSchema,
+        },
+      ),
+      tool(
+        async (input: z.infer<typeof deleteProjectPathSchema>) =>
+          deleteProjectPathFn(root, input.relativePath, input.recursive ?? false),
+        {
+          name: "deleteProjectPath",
+          description:
+            "Delete a file or folder in the project (Agent mode only). Path relative to project root. Set recursive=true for folders.",
+          schema: deleteProjectPathSchema,
         },
       ),
     );

@@ -4,6 +4,7 @@ export function getToolMeta(toolName: string): { label: string } {
     readProjectFile: "Read project file",
     searchProjectFiles: "Search project files",
     writeProjectFile: "Write project file",
+    deleteProjectPath: "Delete project path",
     runProjectShellCommand: "Project shell",
     searchWeb: "Web search",
   };
