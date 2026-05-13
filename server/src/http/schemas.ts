@@ -5,6 +5,8 @@ export const chatBodySchema = z.object({
   trigger: z.enum(["submit-message", "regenerate-message"]).optional(),
   messageId: z.string().optional(),
   model: z.string().min(1),
+  /** When set, chat history + file diffs attach to this row (must match projectId when project is selected). */
+  conversationId: z.string().uuid().optional(),
   sessionId: z.string().min(1).optional(),
   projectId: z.string().trim().min(1).optional(),
   approveRiskyActions: z.boolean().optional(),
@@ -51,4 +53,14 @@ export const terminalExecSchema = z.object({
 
 export const terminalOutputQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).optional(),
+});
+
+export const conversationsListQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+});
+
+export const conversationMessagesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(250).optional(),
+  beforeMessageId: z.string().uuid().optional(),
 });

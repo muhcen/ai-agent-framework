@@ -113,6 +113,9 @@ function extractDiffFilesFromMessages(messages: UIMessage[]): DiffFile[] {
       if (!rec) continue;
       const rel = typeof rec.relativePath === "string" ? rec.relativePath : null;
       if (!rel) continue;
+      const diffIdRaw = rec.conversationDiffId;
+      const diffId =
+        typeof diffIdRaw === "string" && diffIdRaw.trim().length > 0 ? diffIdRaw.trim() : undefined;
       const diffRaw = rec.diff;
       if (!diffRaw || typeof diffRaw !== "object" || Array.isArray(diffRaw)) continue;
       const d = diffRaw as Record<string, unknown>;
@@ -134,6 +137,7 @@ function extractDiffFilesFromMessages(messages: UIMessage[]): DiffFile[] {
       }
       byPath.set(rel, {
         file: rel,
+        ...(diffId ? { id: diffId, canUndo: true } : {}),
         linesAdded,
         linesRemoved,
         unifiedDiff,
@@ -160,6 +164,28 @@ function mapStoredDiffsToFiles(diffs: ConversationDiff[]): DiffFile[] {
       detailUnavailable: false,
     }))
     .sort((a, b) => a.file.localeCompare(b.file));
+}
+
+/** Overlay live tool output on stored rows so preview updates without dropping DB `id` / `canUndo`. */
+function mergeStoredAndLiveDiffFiles(stored: DiffFile[], live: DiffFile[]): DiffFile[] {
+  const byPath = new Map<string, DiffFile>();
+  for (const row of stored) {
+    byPath.set(row.file, { ...row });
+  }
+  for (const row of live) {
+    const existing = byPath.get(row.file);
+    if (existing) {
+      byPath.set(row.file, {
+        ...existing,
+        ...row,
+        id: row.id ?? existing.id,
+        canUndo: row.canUndo ?? existing.canUndo ?? Boolean(row.id ?? existing.id),
+      });
+    } else {
+      byPath.set(row.file, { ...row });
+    }
+  }
+  return Array.from(byPath.values()).sort((a, b) => a.file.localeCompare(b.file));
 }
 
 type SidebarPendingConversation = {
@@ -199,6 +225,13 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const [conversationsByProject, setConversationsByProject] = useState<
     Record<string, ConversationSummary[]>
   >({});
+  const [conversationsHasMoreByProject, setConversationsHasMoreByProject] = useState<
+    Record<string, boolean>
+  >({});
+  const [loadingMoreConversationsForProjectId, setLoadingMoreConversationsForProjectId] =
+    useState<string | null>(null);
+  const [messageHistoryHasMore, setMessageHistoryHasMore] = useState(false);
+  const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [isLoadingConversations, setIsLoadingConversations] = useState(true);
@@ -236,9 +269,17 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const [input, setInput] = useState("");
   const [storedDiffFiles, setStoredDiffFiles] = useState<DiffFile[]>([]);
   const [diffActionInFlight, setDiffActionInFlight] = useState<string | null>(null);
+  const [diffReviewError, setDiffReviewError] = useState<string | null>(null);
 
   /** Conversation row exists in DB but may be omitted from sidebar until it has ≥1 message. */
   const sidebarPendingConvRef = useRef<SidebarPendingConversation | null>(null);
+  /**
+   * After Keep/Undo, useChat still holds assistant tool parts with the old writeProjectFile output
+   * (including conversationDiffId). Merging those back in re-showed resolved diffs and invited
+   * double-undo / confusing UI. We hide tool rows for diff ids resolved in this session per conversation.
+   */
+  const suppressedDiffIdsByConversationRef = useRef<Record<string, string[]>>({});
+  const [resolvedDiffUiEpoch, setResolvedDiffUiEpoch] = useState(0);
 
   /**
    * useChat keeps the first ChatTransport forever unless `id` changes. We refresh request fields here
@@ -247,6 +288,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const chatApiContextRef = useRef({
     model: selectedModel,
     sessionKey: "anonymous",
+    conversationId: "",
     projectId: "",
     mode: chatMode,
   });
@@ -277,6 +319,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   chatApiContextRef.current = {
     model: selectedModel,
     sessionKey: selectedConversation?.sessionKey ?? "anonymous",
+    conversationId: selectedConversationId,
     projectId: selectedProjectId,
     mode: chatMode,
   };
@@ -293,15 +336,18 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       try {
         const grouped = await Promise.all(
           projectList.map(async (project) => {
-            const rows = await fetchProjectConversations(project.id);
-            return [project.id, rows] as const;
+            const page = await fetchProjectConversations(project.id);
+            return [project.id, page.conversations, page.hasMore] as const;
           }),
         );
         const nextMap: Record<string, ConversationSummary[]> = {};
-        grouped.forEach(([projectId, rows]) => {
+        const nextHasMore: Record<string, boolean> = {};
+        grouped.forEach(([projectId, rows, hasMore]) => {
           nextMap[projectId] = rows;
+          nextHasMore[projectId] = hasMore;
         });
         setConversationsByProject(nextMap);
+        setConversationsHasMoreByProject(nextHasMore);
 
         const pending = sidebarPendingConvRef.current;
         if (pending && selectedProjectId) {
@@ -350,6 +396,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
               ...body,
               model: ctx.model,
               sessionId: ctx.sessionKey,
+              ...(ctx.conversationId ? { conversationId: ctx.conversationId } : {}),
               ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
               mode: ctx.mode,
               approveRiskyActions: oneShotRiskApprovalRef.current,
@@ -375,6 +422,77 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
 
   const isLoading = status === "submitted" || status === "streaming";
 
+  const loadMoreConversationsForProject = useCallback(
+    async (projectId: string) => {
+      if (loadingMoreConversationsForProjectId) return;
+      if (!conversationsHasMoreByProject[projectId]) return;
+      const current = conversationsByProject[projectId] ?? [];
+      setLoadingMoreConversationsForProjectId(projectId);
+      setConversationsError(null);
+      try {
+        const { conversations: nextRows, hasMore } = await fetchProjectConversations(projectId, {
+          offset: current.length,
+        });
+        setConversationsByProject((prev) => {
+          const existing = prev[projectId] ?? [];
+          const seen = new Set(existing.map((c) => c.id));
+          const merged = [...existing];
+          for (const c of nextRows) {
+            if (!seen.has(c.id)) {
+              merged.push(c);
+              seen.add(c.id);
+            }
+          }
+          return { ...prev, [projectId]: merged };
+        });
+        setConversationsHasMoreByProject((prev) => ({ ...prev, [projectId]: hasMore }));
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setConversationsError(message);
+      } finally {
+        setLoadingMoreConversationsForProjectId(null);
+      }
+    },
+    [
+      conversationsByProject,
+      conversationsHasMoreByProject,
+      loadingMoreConversationsForProjectId,
+    ],
+  );
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!selectedConversationId || !messageHistoryHasMore || isLoadingOlderMessages) return;
+    const oldest = messages[0];
+    if (!oldest?.id) return;
+    setIsLoadingOlderMessages(true);
+    setHistoryError(null);
+    try {
+      const { messages: rows, hasMore } = await fetchConversationMessages(selectedConversationId, {
+        beforeMessageId: oldest.id,
+      });
+      setMessageHistoryHasMore(hasMore);
+      const olderParsed: UIMessage[] = rows
+        .filter((row) => row.role === "user" || row.role === "assistant")
+        .map((row) => ({
+          id: row.id,
+          role: row.role as "user" | "assistant",
+          parts: [{ type: "text" as const, text: row.content }],
+        }));
+      setMessages((prev) => [...olderParsed, ...prev]);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setHistoryError(message);
+    } finally {
+      setIsLoadingOlderMessages(false);
+    }
+  }, [
+    selectedConversationId,
+    messageHistoryHasMore,
+    isLoadingOlderMessages,
+    messages,
+    setMessages,
+  ]);
+
   const handleInputChange = useCallback((e: ChangeEvent<HTMLTextAreaElement>) => {
     setInput(e.target.value);
   }, []);
@@ -399,17 +517,18 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
     [sendMessage],
   );
 
-  const liveDiffFiles = useMemo(() => extractDiffFilesFromMessages(messages), [messages]);
-  const diffFiles = useMemo(() => {
-    const byPath = new Map<string, DiffFile>();
-    for (const row of storedDiffFiles) {
-      byPath.set(row.file, row);
-    }
-    for (const row of liveDiffFiles) {
-      byPath.set(row.file, row);
-    }
-    return Array.from(byPath.values()).sort((a, b) => a.file.localeCompare(b.file));
-  }, [storedDiffFiles, liveDiffFiles]);
+  const liveDiffFiles = useMemo(() => {
+    const extracted = extractDiffFilesFromMessages(messages);
+    const conv = selectedConversationId;
+    if (!conv) return extracted;
+    const suppressed = suppressedDiffIdsByConversationRef.current[conv] ?? [];
+    if (suppressed.length === 0) return extracted;
+    return extracted.filter((d) => !d.id || !suppressed.includes(d.id));
+  }, [messages, selectedConversationId, resolvedDiffUiEpoch]);
+  const diffFiles = useMemo(
+    () => mergeStoredAndLiveDiffFiles(storedDiffFiles, liveDiffFiles),
+    [storedDiffFiles, liveDiffFiles],
+  );
   const diffTotals = useMemo(
     () => ({
       added: diffFiles.reduce((s, f) => s + f.linesAdded, 0),
@@ -427,10 +546,21 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const handleKeepDiff = useCallback(
     async (diff: DiffFile) => {
       if (!selectedConversationId || !diff.id) return;
+      setDiffReviewError(null);
       setDiffActionInFlight(diff.id);
       try {
         await keepConversationDiff(selectedConversationId, diff.id);
+        const conv = selectedConversationId;
+        const map = suppressedDiffIdsByConversationRef.current;
+        const prev = map[conv] ?? [];
+        if (!prev.includes(diff.id)) {
+          map[conv] = [...prev, diff.id];
+          setResolvedDiffUiEpoch((n) => n + 1);
+        }
         await loadStoredDiffs(selectedConversationId);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setDiffReviewError(message);
       } finally {
         setDiffActionInFlight(null);
       }
@@ -441,13 +571,21 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const handleUndoDiff = useCallback(
     async (diff: DiffFile) => {
       if (!selectedConversationId || !diff.id) return;
+      setDiffReviewError(null);
       setDiffActionInFlight(diff.id);
       try {
         await undoConversationDiff(selectedConversationId, diff.id);
+        const conv = selectedConversationId;
+        const map = suppressedDiffIdsByConversationRef.current;
+        const prev = map[conv] ?? [];
+        if (!prev.includes(diff.id)) {
+          map[conv] = [...prev, diff.id];
+          setResolvedDiffUiEpoch((n) => n + 1);
+        }
         await loadStoredDiffs(selectedConversationId);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        setTerminalError(message);
+        setDiffReviewError(message);
       } finally {
         setDiffActionInFlight(null);
       }
@@ -456,6 +594,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   );
 
   useEffect(() => {
+    setDiffReviewError(null);
     if (!selectedConversationId) {
       setStoredDiffFiles([]);
       return;
@@ -558,16 +697,19 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       try {
         const grouped = await Promise.all(
           projects.map(async (project) => {
-            const rows = await fetchProjectConversations(project.id);
-            return [project.id, rows] as const;
+            const page = await fetchProjectConversations(project.id);
+            return [project.id, page.conversations, page.hasMore] as const;
           }),
         );
         if (cancelled) return;
         const nextMap: Record<string, ConversationSummary[]> = {};
-        grouped.forEach(([projectId, rows]) => {
+        const nextHasMore: Record<string, boolean> = {};
+        grouped.forEach(([projectId, rows, hasMore]) => {
           nextMap[projectId] = rows;
+          nextHasMore[projectId] = hasMore;
         });
         setConversationsByProject(nextMap);
+        setConversationsHasMoreByProject(nextHasMore);
 
         const pending = sidebarPendingConvRef.current;
         if (pending && selectedProjectId) {
@@ -632,25 +774,31 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   useEffect(() => {
     if (!selectedConversationId) {
       setMessages([]);
+      setMessageHistoryHasMore(false);
       return;
     }
     let cancelled = false;
     const loadHistory = async () => {
       setHistoryError(null);
+      setMessageHistoryHasMore(false);
       try {
-        const rows = await fetchConversationMessages(selectedConversationId);
+        const { messages: rows, hasMore } = await fetchConversationMessages(selectedConversationId);
         if (cancelled) return;
-        const parsed: UIMessage[] = rows.map((row) => ({
-          id: row.id,
-          role: row.role as "user" | "assistant",
-          parts: [{ type: "text" as const, text: row.content }],
-        }));
+        setMessageHistoryHasMore(hasMore);
+        const parsed: UIMessage[] = rows
+          .filter((row) => row.role === "user" || row.role === "assistant")
+          .map((row) => ({
+            id: row.id,
+            role: row.role as "user" | "assistant",
+            parts: [{ type: "text" as const, text: row.content }],
+          }));
         setMessages(parsed);
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err);
         setHistoryError(message);
         setMessages([]);
+        setMessageHistoryHasMore(false);
       }
     };
     void loadHistory();
@@ -1077,6 +1225,18 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
                       <div className="mt-0.5 text-[11px] text-zinc-500">{conversation.updatedAt}</div>
                     </button>
                   ))}
+                  {conversationsHasMoreByProject[group.projectId] && (
+                    <button
+                      type="button"
+                      className="mt-1 w-full rounded border border-zinc-800 bg-zinc-900/40 px-2 py-1 text-[11px] text-zinc-400 hover:border-zinc-700 hover:bg-zinc-900/70 disabled:opacity-40"
+                      disabled={loadingMoreConversationsForProjectId === group.projectId}
+                      onClick={() => void loadMoreConversationsForProject(group.projectId)}
+                    >
+                      {loadingMoreConversationsForProjectId === group.projectId
+                        ? "Loading…"
+                        : "Load more conversations"}
+                    </button>
+                  )}
                 </div>
               </section>
             ))}
@@ -1103,7 +1263,10 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
             </div>
             <button
               className="rounded border border-zinc-700 bg-zinc-900/80 px-2 py-1 text-zinc-300 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
-              onClick={() => setMessages([])}
+              onClick={() => {
+                setMessages([]);
+                setMessageHistoryHasMore(false);
+              }}
               disabled={!hasMessages}
             >
               Clear chat
@@ -1115,6 +1278,9 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
               isLoading={isLoading}
               status={status}
               onRiskyActionDecision={handleRiskyActionDecision}
+              hasOlderMessages={messageHistoryHasMore}
+              isLoadingOlderMessages={isLoadingOlderMessages}
+              onLoadOlderMessages={() => void loadOlderMessages()}
             />
           </div>
           <div className="border-t border-zinc-800 px-3 py-3">
@@ -1282,6 +1448,11 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
           >
             {activeRightTab === "Diff review" && (
               <div className="space-y-3">
+                {diffReviewError && (
+                  <div className="rounded border border-red-900/60 bg-red-950/40 px-2 py-1.5 text-[11px] text-red-200">
+                    {diffReviewError}
+                  </div>
+                )}
                 <div className="rounded border border-zinc-800 bg-zinc-900/50 px-2 py-1 text-[11px] text-zinc-500">
                   Shows <span className="text-zinc-400">writeProjectFile</span> results from this chat session.
                   Reloading or opening old threads may not include tool details until history stores them.

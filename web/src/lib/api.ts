@@ -190,13 +190,19 @@ export async function fetchProjectContext(projectId: string): Promise<ProjectCon
 
 export async function fetchProjectConversations(
   projectId: string,
-): Promise<ConversationSummary[]> {
-  const res = await fetch(`/api/projects/${encodeURIComponent(projectId)}/conversations`);
+  options?: { limit?: number; offset?: number },
+): Promise<{ conversations: ConversationSummary[]; hasMore: boolean }> {
+  const params = new URLSearchParams();
+  if (options?.limit != null) params.set("limit", String(options.limit));
+  if (options?.offset != null) params.set("offset", String(options.offset));
+  const qs = params.toString();
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/conversations${qs ? `?${qs}` : ""}`,
+  );
   if (!res.ok) {
     throw new Error(`Failed to load conversations (${res.status})`);
   }
-  const data = (await res.json()) as { conversations: ConversationSummary[] };
-  return data.conversations;
+  return (await res.json()) as { conversations: ConversationSummary[]; hasMore: boolean };
 }
 
 export async function createProjectConversation(
@@ -217,15 +223,19 @@ export async function createProjectConversation(
 
 export async function fetchConversationMessages(
   conversationId: string,
-): Promise<ConversationMessage[]> {
+  options?: { limit?: number; beforeMessageId?: string },
+): Promise<{ messages: ConversationMessage[]; hasMore: boolean }> {
+  const params = new URLSearchParams();
+  if (options?.limit != null) params.set("limit", String(options.limit));
+  if (options?.beforeMessageId) params.set("beforeMessageId", options.beforeMessageId);
+  const qs = params.toString();
   const res = await fetch(
-    `/api/conversations/${encodeURIComponent(conversationId)}/messages`,
+    `/api/conversations/${encodeURIComponent(conversationId)}/messages${qs ? `?${qs}` : ""}`,
   );
   if (!res.ok) {
     throw new Error(`Failed to load conversation messages (${res.status})`);
   }
-  const data = (await res.json()) as { messages: ConversationMessage[] };
-  return data.messages;
+  return (await res.json()) as { messages: ConversationMessage[]; hasMore: boolean };
 }
 
 export async function fetchConversationDiffs(
@@ -248,7 +258,14 @@ export async function keepConversationDiff(
     { method: "POST" },
   );
   if (!res.ok) {
-    throw new Error(`Failed to keep diff (${res.status})`);
+    let message = `Failed to keep diff (${res.status})`;
+    try {
+      const payload = (await res.json()) as { error?: string };
+      if (typeof payload?.error === "string") message = payload.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(message);
   }
 }
 

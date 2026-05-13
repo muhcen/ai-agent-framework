@@ -14,7 +14,7 @@ export type ChatToolsContext = {
     linesRemoved: number;
     unifiedDiff: string;
     previousContent: string | null;
-  }) => Promise<void> | void;
+  }) => Promise<string | void> | string | void;
 };
 
 export function createChatLangchainTools(

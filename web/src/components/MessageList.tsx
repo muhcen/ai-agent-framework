@@ -10,6 +10,9 @@ interface MessageListProps {
     payload: { tool: string; risk: string; input: Record<string, unknown> },
     allow: boolean,
   ) => void;
+  hasOlderMessages?: boolean;
+  isLoadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void;
 }
 
 export function MessageList({
@@ -17,12 +20,25 @@ export function MessageList({
   isLoading,
   status,
   onRiskyActionDecision,
+  hasOlderMessages = false,
+  isLoadingOlderMessages = false,
+  onLoadOlderMessages,
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
+  const prevLastIdRef = useRef<string | undefined>(undefined);
 
   useEffect(() => {
+    if (messages.length === 0) {
+      prevLastIdRef.current = undefined;
+      return;
+    }
+    const lastId = messages[messages.length - 1]?.id;
+    const busy =
+      status === "submitted" || status === "streaming" || isLoading;
+    if (!busy && lastId === prevLastIdRef.current) return;
+    prevLastIdRef.current = lastId;
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, isLoading]);
+  }, [messages, isLoading, status]);
 
   if (messages.length === 0) {
     return (
@@ -44,6 +60,18 @@ export function MessageList({
 
   return (
     <div className="flex flex-col gap-2 p-3">
+      {hasOlderMessages && (
+        <div className="flex justify-center pb-1">
+          <button
+            type="button"
+            onClick={() => onLoadOlderMessages?.()}
+            disabled={isLoadingOlderMessages || !onLoadOlderMessages}
+            className="rounded border border-zinc-700 bg-zinc-900/70 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            {isLoadingOlderMessages ? "Loading…" : "Load older messages"}
+          </button>
+        </div>
+      )}
       {messages.map((m, idx) => (
         <MessageBubble
           key={m.id}

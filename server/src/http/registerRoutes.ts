@@ -22,7 +22,9 @@ import { getProjectContext, readProjectTree, slugifyProjectId } from "./domainHe
 import { handleChatPost } from "./handlers/chatHandler.js";
 import {
   conversationDiffParamsSchema,
+  conversationMessagesQuerySchema,
   conversationParamsSchema,
+  conversationsListQuerySchema,
   createConversationSchema,
   createProjectSchema,
   folderBrowseQuerySchema,
@@ -257,13 +259,24 @@ export function registerRoutes(app: Express): void {
       res.status(400).json({ error: parsed.error.flatten() });
       return;
     }
+    const queryParsed = conversationsListQuerySchema.safeParse(req.query);
+    if (!queryParsed.success) {
+      res.status(400).json({ error: queryParsed.error.flatten() });
+      return;
+    }
     const project = await getProjectById(parsed.data.projectId);
     if (!project) {
       res.status(404).json({ error: "Project not found" });
       return;
     }
-    const rows = await PostgresConversationStore.listConversationsByProject(parsed.data.projectId);
-    res.json({ conversations: rows });
+    const { conversations, hasMore } = await PostgresConversationStore.listConversationsByProject(
+      parsed.data.projectId,
+      {
+        limit: queryParsed.data.limit,
+        offset: queryParsed.data.offset,
+      },
+    );
+    res.json({ conversations, hasMore });
   });
 
   app.post("/api/projects/:projectId/conversations", async (req: Request, res: Response) => {
@@ -302,10 +315,31 @@ export function registerRoutes(app: Express): void {
       res.status(400).json({ error: parsed.error.flatten() });
       return;
     }
-    const messages = await PostgresConversationStore.getConversationMessages(
-      parsed.data.conversationId,
-    );
-    res.json({ messages });
+    const queryParsed = conversationMessagesQuerySchema.safeParse(req.query);
+    if (!queryParsed.success) {
+      res.status(400).json({ error: queryParsed.error.flatten() });
+      return;
+    }
+    try {
+      const { messages, hasMore } = await PostgresConversationStore.getConversationMessages(
+        parsed.data.conversationId,
+        {
+          limit: queryParsed.data.limit,
+          beforeMessageId: queryParsed.data.beforeMessageId,
+        },
+      );
+      res.json({ messages, hasMore });
+    } catch (err: unknown) {
+      const code =
+        err && typeof err === "object" && "code" in err
+          ? (err as { code?: string }).code
+          : undefined;
+      if (code === "CURSOR_NOT_FOUND") {
+        res.status(400).json({ error: "beforeMessageId does not belong to this conversation" });
+        return;
+      }
+      throw err;
+    }
   });
 
   app.get("/api/conversations/:conversationId/diffs", async (req: Request, res: Response) => {
@@ -334,6 +368,12 @@ export function registerRoutes(app: Express): void {
       );
       if (!diff) {
         res.status(404).json({ error: "Diff not found" });
+        return;
+      }
+      if (diff.status !== "pending") {
+        res.status(409).json({
+          error: "This change was already kept or undone. Refresh the diff list if the UI is out of date.",
+        });
         return;
       }
       await PostgresConversationStore.markConversationFileDiffStatus(
@@ -371,6 +411,12 @@ export function registerRoutes(app: Express): void {
       );
       if (!diff) {
         res.status(404).json({ error: "Diff not found" });
+        return;
+      }
+      if (diff.status !== "pending") {
+        res.status(409).json({
+          error: "This change was already kept or undone. Refresh the diff list if the UI is out of date.",
+        });
         return;
       }
       const resolved = await resolveInsideProject(project.rootPath, diff.relativePath);

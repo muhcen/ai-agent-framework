@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, exists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, lt, or, sql } from "drizzle-orm";
 import { getDb } from "./client.js";
 import { conversationFileDiffs, conversations, messages, sessionMemories } from "./schema.js";
 
@@ -88,14 +88,26 @@ export async function listMessageRows(conversationId: string) {
     .orderBy(asc(messages.createdAt));
 }
 
-export async function listConversationsByProject(projectId: string) {
+const DEFAULT_CONVERSATION_PAGE_SIZE = 50;
+const MAX_CONVERSATION_PAGE_SIZE = 200;
+
+export async function listConversationsByProject(
+  projectId: string,
+  options?: { limit?: number; offset?: number },
+) {
   const db = getDb();
+  const limit = Math.min(
+    Math.max(options?.limit ?? DEFAULT_CONVERSATION_PAGE_SIZE, 1),
+    MAX_CONVERSATION_PAGE_SIZE,
+  );
+  const offset = Math.max(options?.offset ?? 0, 0);
+  const fetchCount = limit + 1;
   const lastMessageAt = sql<Date>`(
     select max(${messages.createdAt})
     from ${messages}
     where ${messages.conversationId} = ${conversations.id}
   )`;
-  return db
+  const rows = await db
     .select({
       id: conversations.id,
       projectId: conversations.projectId,
@@ -116,7 +128,13 @@ export async function listConversationsByProject(projectId: string) {
         ),
       ),
     )
-    .orderBy(desc(lastMessageAt));
+    .orderBy(desc(lastMessageAt))
+    .offset(offset)
+    .limit(fetchCount);
+
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  return { conversations: page, hasMore };
 }
 
 export async function createConversation(input: {
@@ -145,9 +163,47 @@ export async function createConversation(input: {
   return conv;
 }
 
-export async function getConversationMessages(conversationId: string) {
+const DEFAULT_MESSAGE_PAGE_SIZE = 100;
+const MAX_MESSAGE_PAGE_SIZE = 250;
+
+export async function getConversationMessages(
+  conversationId: string,
+  options?: { limit?: number; beforeMessageId?: string },
+) {
   const db = getDb();
-  return db
+  const limit = Math.min(
+    Math.max(options?.limit ?? DEFAULT_MESSAGE_PAGE_SIZE, 1),
+    MAX_MESSAGE_PAGE_SIZE,
+  );
+  const fetchCount = limit + 1;
+
+  const baseFilter = eq(messages.conversationId, conversationId);
+
+  let whereClause = baseFilter;
+  if (options?.beforeMessageId) {
+    const cursorRows = await db
+      .select({ createdAt: messages.createdAt, id: messages.id })
+      .from(messages)
+      .where(and(eq(messages.id, options.beforeMessageId), baseFilter))
+      .limit(1);
+    const cursor = cursorRows[0];
+    if (!cursor) {
+      const err = new Error("Cursor message not found for this conversation") as Error & {
+        code?: string;
+      };
+      err.code = "CURSOR_NOT_FOUND";
+      throw err;
+    }
+    whereClause = and(
+      baseFilter,
+      or(
+        lt(messages.createdAt, cursor.createdAt),
+        and(eq(messages.createdAt, cursor.createdAt), lt(messages.id, cursor.id)),
+      ),
+    )!;
+  }
+
+  const rows = await db
     .select({
       id: messages.id,
       role: messages.role,
@@ -155,8 +211,15 @@ export async function getConversationMessages(conversationId: string) {
       createdAt: messages.createdAt,
     })
     .from(messages)
-    .where(eq(messages.conversationId, conversationId))
-    .orderBy(asc(messages.createdAt));
+    .where(whereClause)
+    .orderBy(desc(messages.createdAt), desc(messages.id))
+    .limit(fetchCount);
+
+  const hasMore = rows.length > limit;
+  const slice = hasMore ? rows.slice(0, limit) : rows;
+  slice.reverse();
+
+  return { messages: slice, hasMore };
 }
 
 export async function updateConversationTitleIfDefault(
@@ -206,21 +269,29 @@ export async function appendConversationFileDiff(
     unifiedDiff: string;
     previousContent: string | null;
   },
-): Promise<void> {
+): Promise<string> {
   const db = getDb();
-  await db.insert(conversationFileDiffs).values({
-    conversationId,
-    relativePath: row.relativePath,
-    linesAdded: row.linesAdded,
-    linesRemoved: row.linesRemoved,
-    unifiedDiff: row.unifiedDiff,
-    previousContent: row.previousContent,
-    status: "pending",
-  });
+  const inserted = await db
+    .insert(conversationFileDiffs)
+    .values({
+      conversationId,
+      relativePath: row.relativePath,
+      linesAdded: row.linesAdded,
+      linesRemoved: row.linesRemoved,
+      unifiedDiff: row.unifiedDiff,
+      previousContent: row.previousContent,
+      status: "pending",
+    })
+    .returning({ id: conversationFileDiffs.id });
+  const id = inserted[0]?.id;
+  if (!id) {
+    throw new Error("Failed to insert conversation file diff");
+  }
   await db
     .update(conversations)
     .set({ updatedAt: new Date() })
     .where(eq(conversations.id, conversationId));
+  return id;
 }
 
 export async function listLatestConversationFileDiffs(conversationId: string): Promise<

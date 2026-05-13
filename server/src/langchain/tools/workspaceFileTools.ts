@@ -26,7 +26,7 @@ export function createWorkspaceFileTools(ctx: {
     linesRemoved: number;
     unifiedDiff: string;
     previousContent: string | null;
-  }) => Promise<void> | void;
+  }) => Promise<string | void> | string | void;
 }): StructuredToolInterface[] {
   const root = ctx.root;
   const tools: StructuredToolInterface[] = [
@@ -72,16 +72,20 @@ export function createWorkspaceFileTools(ctx: {
       tool(
         async (input: z.infer<typeof writeProjectFileSchema>) => {
           const result = await writeProjectFileFn(root, input.relativePath, input.content);
+          let conversationDiffId: string | undefined;
           if (ctx.onWriteProjectFile) {
-            await ctx.onWriteProjectFile({
+            const persisted = await ctx.onWriteProjectFile({
               relativePath: result.relativePath,
               linesAdded: result.diff.linesAdded,
               linesRemoved: result.diff.linesRemoved,
               unifiedDiff: result.diff.unifiedDiff,
               previousContent: result.previousContent,
             });
+            if (typeof persisted === "string" && persisted) {
+              conversationDiffId = persisted;
+            }
           }
-          return result;
+          return { ...result, conversationDiffId };
         },
         {
           name: "writeProjectFile",

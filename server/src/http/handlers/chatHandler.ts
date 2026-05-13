@@ -32,7 +32,6 @@ export async function handleChatPost(
 
     const uiMessages = parsed.data.messages as unknown as UIMessage[];
     const { model, system } = parsed.data;
-    const sessionKey = parsed.data.sessionId ?? "anonymous";
     const lcModel = resolveChatModel(model);
 
     let workspaceProject: { id: string; name: string; rootPath: string } | null = null;
@@ -51,7 +50,26 @@ export async function handleChatPost(
     const chatMode = parsed.data.mode ?? "ask";
     const hasWorkspaceTools = Boolean(workspaceProject);
 
-    const conversation = await PostgresConversationStore.getOrCreateConversation(sessionKey);
+    let conversation;
+    if (parsed.data.conversationId) {
+      conversation = await PostgresConversationStore.getConversationById(parsed.data.conversationId);
+      if (!conversation) {
+        res.status(400).json({ error: "Unknown conversationId" });
+        return;
+      }
+      if (
+        parsed.data.projectId &&
+        conversation.projectId !== parsed.data.projectId
+      ) {
+        res.status(400).json({ error: "conversationId does not belong to this project" });
+        return;
+      }
+    } else {
+      const sessionKey = parsed.data.sessionId ?? "anonymous";
+      conversation = await PostgresConversationStore.getOrCreateConversation(sessionKey, {
+        projectId: parsed.data.projectId,
+      });
+    }
     const conversationId = conversation.id;
 
     let memory = await PostgresConversationStore.loadSessionMemory(conversationId);
@@ -97,9 +115,10 @@ export async function handleChatPost(
       approveRiskyActions: parsed.data.approveRiskyActions === true,
       onWriteProjectFile: async (payload) => {
         try {
-          await PostgresConversationStore.appendConversationFileDiff(conversationId, payload);
+          return await PostgresConversationStore.appendConversationFileDiff(conversationId, payload);
         } catch (e) {
           console.error("[chat] persist file diff:", e);
+          return undefined;
         }
       },
     });
