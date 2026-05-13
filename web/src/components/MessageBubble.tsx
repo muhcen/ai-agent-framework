@@ -115,12 +115,18 @@ function parsePlanSteps(text: string): string[] {
   const steps: string[] = [];
   for (const line of afterPlan.split("\n")) {
     const normalized = line.trim();
-    const m = normalized.match(/^\d+\s*[\).:-]\s+(.+)$/);
+    const m = normalized.match(/^(\d+)\s*[\).:-]\s+(.+)$/);
     if (!m) {
       if (steps.length > 0 && normalized.length === 0) break;
       continue;
     }
-    steps.push(m[1]!.trim());
+    const num = Number.parseInt(m[1]!, 10);
+    if (!Number.isFinite(num) || num < 1) continue;
+    const expected = steps.length + 1;
+    // Only accept a strict 1..N plan. Stops when the model starts another numbered list
+    // (e.g. "1. Bug …" under findings) which previously inflated the step count.
+    if (num !== expected) break;
+    steps.push(m[2]!.trim());
   }
   return steps;
 }
@@ -295,7 +301,7 @@ export function MessageBubble({
             if (!visible) return null;
             return (
               <div key={i} className="break-words text-sm">
-                <AssistantMarkdown text={visible} />
+                <AssistantMarkdown text={visible} deferMarkdown={showThinkingOnly} />
               </div>
             );
           }
@@ -350,7 +356,7 @@ export function MessageBubble({
         )}
         {textParts.length === 0 && userVisibleText(message).trim() && (
           <div className="break-words text-sm">
-            <AssistantMarkdown text={userVisibleText(message)} />
+            <AssistantMarkdown text={userVisibleText(message)} deferMarkdown={showThinkingOnly} />
           </div>
         )}
       </div>

@@ -26,18 +26,52 @@ export function MessageList({
 }: MessageListProps) {
   const bottomRef = useRef<HTMLDivElement>(null);
   const prevLastIdRef = useRef<string | undefined>(undefined);
+  const scrollRafRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (messages.length === 0) {
       prevLastIdRef.current = undefined;
+      if (scrollRafRef.current != null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
       return;
     }
     const lastId = messages[messages.length - 1]?.id;
     const busy =
       status === "submitted" || status === "streaming" || isLoading;
     if (!busy && lastId === prevLastIdRef.current) return;
-    prevLastIdRef.current = lastId;
-    bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+
+    const scroll = () => {
+      bottomRef.current?.scrollIntoView({
+        behavior: busy ? "auto" : "smooth",
+        block: "end",
+      });
+      prevLastIdRef.current = lastId;
+    };
+
+    if (busy) {
+      if (scrollRafRef.current != null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        scroll();
+      });
+    } else {
+      if (scrollRafRef.current != null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+      scroll();
+    }
+
+    return () => {
+      if (scrollRafRef.current != null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
   }, [messages, isLoading, status]);
 
   if (messages.length === 0) {

@@ -1,3 +1,4 @@
+import { useDeferredValue } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Components } from "react-markdown";
@@ -35,11 +36,20 @@ const wrapperClass =
   "prose-hr:border-zinc-700 " +
   "prose-table:text-xs prose-th:border prose-th:border-zinc-700 prose-td:border prose-td:border-zinc-700";
 
-export function AssistantMarkdown({ text }: { text: string }) {
+export function AssistantMarkdown({
+  text,
+  /** During live streaming, defer markdown work so the thread stays responsive on long PLAN / tool output. */
+  deferMarkdown = false,
+}: {
+  text: string;
+  deferMarkdown?: boolean;
+}) {
+  const deferred = useDeferredValue(text);
+  const markdownSource = deferMarkdown ? deferred : text;
   return (
     <div className={wrapperClass}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-        {text}
+        {markdownSource}
       </ReactMarkdown>
     </div>
   );
