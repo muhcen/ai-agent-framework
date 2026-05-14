@@ -10,12 +10,14 @@
     "typecheck": "tsc -b --noEmit"
   },
   "dependencies": {
+    "@monaco-editor/react": "^4.7.0",
     "@ai-sdk/react": "^3.0.179",
     "@tailwindcss/typography": "^0.5.19",
     "ai": "^6.0.177",
     "clsx": "^2.1.1",
     "diff2html": "^3.4.52",
     "lucide-react": "^0.468.0",
+    "monaco-editor": "^0.52.2",
     "react": "^18.3.1",
     "react-arborist": "^3.5.0",
     "react-dom": "^18.3.1",

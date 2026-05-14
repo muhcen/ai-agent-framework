@@ -33,6 +33,17 @@ export const projectFilesQuerySchema = z.object({
   depth: z.coerce.number().int().min(1).max(6).optional(),
 });
 
+/** Single-file read/write in project explorer UI (path relative to project root). */
+export const projectFileQuerySchema = z.object({
+  path: z.string().trim().min(1).max(2048),
+});
+
+const MAX_EXPLORER_FILE_BODY_BYTES = 512 * 1024;
+
+export const projectFilePutBodySchema = z.object({
+  content: z.string().max(MAX_EXPLORER_FILE_BODY_BYTES),
+});
+
 export const projectParamsSchema = z.object({
   projectId: z.string().trim().min(1),
 });

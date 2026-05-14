@@ -17,7 +17,12 @@ import {
   getTerminalOutput,
 } from "../terminalSessions.js";
 import { listModels, ModelError } from "../models.js";
-import { resolveInsideProject } from "../projectWorkspaceTools.js";
+import {
+  assertProjectPathNotIgnored,
+  readFileLimited,
+  resolveInsideProject,
+  writeProjectFileFn,
+} from "../projectWorkspaceTools.js";
 import { getProjectContext, readProjectTree, slugifyProjectId } from "./domainHelpers.js";
 import { handleChatPost } from "./handlers/chatHandler.js";
 import {
@@ -29,6 +34,8 @@ import {
   createProjectSchema,
   folderBrowseQuerySchema,
   projectFilesQuerySchema,
+  projectFilePutBodySchema,
+  projectFileQuerySchema,
   projectParamsSchema,
   terminalExecSchema,
   terminalOutputQuerySchema,
@@ -236,6 +243,89 @@ export function registerRoutes(app: Express): void {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       res.status(500).json({ error: `Failed to read project files: ${message}` });
+    }
+  });
+
+  app.get("/api/projects/:projectId/file", async (req: Request, res: Response) => {
+    const paramsParsed = projectParamsSchema.safeParse(req.params);
+    if (!paramsParsed.success) {
+      res.status(400).json({ error: paramsParsed.error.flatten() });
+      return;
+    }
+    const queryParsed = projectFileQuerySchema.safeParse(req.query);
+    if (!queryParsed.success) {
+      res.status(400).json({ error: queryParsed.error.flatten() });
+      return;
+    }
+
+    const project = await getProjectById(paramsParsed.data.projectId);
+    if (!project) {
+      res.status(404).json({ error: "Project not found" });
+      return;
+    }
+
+    const relativePath = queryParsed.data.path;
+    try {
+      assertProjectPathNotIgnored(relativePath);
+      const result = await readFileLimited(project.rootPath, relativePath);
+      res.json({
+        relativePath: result.relativePath,
+        content: result.content,
+        size: result.size,
+        truncated: result.truncated,
+        saveDisabled: result.truncated,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const lower = message.toLowerCase();
+      const status =
+        lower.includes("not a file") || lower.includes("enoent") ? 404 : lower.includes("escapes") ? 400 : 500;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.put("/api/projects/:projectId/file", async (req: Request, res: Response) => {
+    const paramsParsed = projectParamsSchema.safeParse(req.params);
+    if (!paramsParsed.success) {
+      res.status(400).json({ error: paramsParsed.error.flatten() });
+      return;
+    }
+    const queryParsed = projectFileQuerySchema.safeParse(req.query);
+    if (!queryParsed.success) {
+      res.status(400).json({ error: queryParsed.error.flatten() });
+      return;
+    }
+    const bodyParsed = projectFilePutBodySchema.safeParse(req.body ?? {});
+    if (!bodyParsed.success) {
+      res.status(400).json({ error: bodyParsed.error.flatten() });
+      return;
+    }
+
+    const project = await getProjectById(paramsParsed.data.projectId);
+    if (!project) {
+      res.status(404).json({ error: "Project not found" });
+      return;
+    }
+
+    const relativePath = queryParsed.data.path;
+    try {
+      assertProjectPathNotIgnored(relativePath);
+      const out = await writeProjectFileFn(project.rootPath, relativePath, bodyParsed.data.content);
+      res.json({
+        relativePath: out.relativePath,
+        bytesWritten: out.bytesWritten,
+        created: out.created,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const lower = message.toLowerCase();
+      const status =
+        lower.includes("directory") || lower.includes("ignored") || lower.includes("escapes")
+          ? 400
+          : lower.includes("too large")
+            ? 413
+            : 500;
+      res.status(status).json({ error: message });
     }
   });
 

@@ -22,7 +22,6 @@ import {
   fetchConversationDiffs,
   keepConversationDiff,
   fetchProjectTerminalOutput,
-  fetchProjectFiles,
   fetchConversationMessages,
   fetchProjectContext,
   fetchProjectConversations,
@@ -32,16 +31,15 @@ import {
   type ConversationSummary,
   type ConversationDiff,
   type FolderEntry,
-  type ProjectFileNode,
   type ProjectSummary,
   type ProjectContext,
 } from "@/lib/api";
 import { MessageList } from "./MessageList";
 import { PromptInput } from "./PromptInput";
 import { ModelSelect } from "./ModelSelect";
+import { ProjectFileExplorerPanel } from "./ProjectFileExplorerPanel";
 import {
   Circle,
-  ChevronDown,
   ChevronRight,
   Copy,
   FolderOpen,
@@ -50,7 +48,6 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { Tree, type NodeRendererProps } from "react-arborist";
 import * as Diff2Html from "diff2html";
 import "diff2html/bundles/css/diff2html.min.css";
 
@@ -250,9 +247,6 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
   const [folderError, setFolderError] = useState<string | null>(null);
   const [isSavingProject, setIsSavingProject] = useState(false);
   const [projectContext, setProjectContext] = useState<ProjectContext | null>(null);
-  const [projectFilesRoot, setProjectFilesRoot] = useState<ProjectFileNode | null>(null);
-  const [isLoadingProjectFiles, setIsLoadingProjectFiles] = useState(false);
-  const [projectFilesError, setProjectFilesError] = useState<string | null>(null);
   const [terminalOutput, setTerminalOutput] = useState("");
   const terminalOffsetRef = useRef(0);
   const terminalPollInFlight = useRef(false);
@@ -806,39 +800,6 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
       cancelled = true;
     };
   }, [selectedConversationId, setMessages]);
-
-  useEffect(() => {
-    if (activeRightTab !== "Project files") return;
-    if (!selectedProjectId) {
-      setProjectFilesRoot(null);
-      return;
-    }
-    let cancelled = false;
-    const loadProjectFiles = async () => {
-      setIsLoadingProjectFiles(true);
-      setProjectFilesError(null);
-      try {
-        const root = await fetchProjectFiles(selectedProjectId, 3);
-        if (!cancelled) {
-          setProjectFilesRoot(root);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          const message = err instanceof Error ? err.message : String(err);
-          setProjectFilesError(message);
-          setProjectFilesRoot(null);
-        }
-      } finally {
-        if (!cancelled) {
-          setIsLoadingProjectFiles(false);
-        }
-      }
-    };
-    void loadProjectFiles();
-    return () => {
-      cancelled = true;
-    };
-  }, [activeRightTab, selectedProjectId]);
 
   useEffect(() => {
     setTerminalOutput("");
@@ -1644,19 +1605,7 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
             {activeRightTab === "Project files" && (
               <div className="space-y-1 text-xs">
                 <div className="mb-1 text-[11px] uppercase tracking-wide text-zinc-500">Project explorer</div>
-                {isLoadingProjectFiles && (
-                  <div className="rounded border border-zinc-800 bg-zinc-900/60 px-2 py-1 text-[11px] text-zinc-500">
-                    Loading project files...
-                  </div>
-                )}
-                {projectFilesError && (
-                  <div className="rounded border border-red-900/70 bg-red-950/30 px-2 py-1.5 text-[11px] text-red-300">
-                    {projectFilesError}
-                  </div>
-                )}
-                {!isLoadingProjectFiles && !projectFilesError && (
-                  <ProjectFilesTree nodes={projectFilesRoot?.children ?? []} />
-                )}
+                <ProjectFileExplorerPanel projectId={selectedProjectId} />
               </div>
             )}
           </div>
@@ -1746,71 +1695,6 @@ export function ChatView({ models, selectedModel, onModelChange }: ChatViewProps
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function ProjectFilesTree({ nodes }: { nodes: ProjectFileNode[] }) {
-  if (nodes.length === 0) {
-    return (
-      <div className="rounded border border-zinc-800 bg-zinc-900/40 px-2 py-2 text-[11px] text-zinc-500">
-        No files found.
-      </div>
-    );
-  }
-
-  return (
-    <div className="h-[520px] rounded border border-zinc-800 bg-zinc-900/30">
-      <Tree<ProjectFileNode>
-        data={nodes}
-        idAccessor="path"
-        childrenAccessor={(node) => (node.kind === "folder" ? node.children ?? null : null)}
-        rowHeight={28}
-        indent={16}
-        overscanCount={8}
-        openByDefault={false}
-        disableMultiSelection
-        disableDrag
-        disableDrop
-        disableEdit
-        paddingTop={4}
-        paddingBottom={4}
-      >
-        {ProjectFileNodeRow}
-      </Tree>
-    </div>
-  );
-}
-
-function ProjectFileNodeRow({ node, style }: NodeRendererProps<ProjectFileNode>) {
-  const isFolder = node.data.kind === "folder";
-
-  return (
-    <div style={style} className="px-1">
-      <div
-        className="flex h-7 items-center rounded px-1.5 text-zinc-300 hover:bg-zinc-800/60"
-        onClick={() => {
-          if (isFolder) {
-            node.toggle();
-          }
-        }}
-      >
-        {isFolder ? (
-          <>
-            {node.isOpen ? (
-              <ChevronDown className="mr-1 h-3 w-3 shrink-0 text-zinc-500" />
-            ) : (
-              <ChevronRight className="mr-1 h-3 w-3 shrink-0 text-zinc-500" />
-            )}
-            <span className="truncate font-medium text-zinc-200">{node.data.name}</span>
-          </>
-        ) : (
-          <>
-            <span className="mr-2 inline-block w-3 text-zinc-500">•</span>
-            <span className="truncate font-mono text-[11px] text-zinc-400">{node.data.name}</span>
-          </>
-        )}
-      </div>
     </div>
   );
 }

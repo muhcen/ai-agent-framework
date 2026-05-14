@@ -78,9 +78,16 @@ function toRelative(rootReal: string, absolute: string): string {
   return rel === "" ? "." : rel;
 }
 
-function relativePathHasIgnoredSegment(relativePath: string): boolean {
+export function relativePathHasIgnoredSegment(relativePath: string): boolean {
   const parts = path.normalize(relativePath).split(path.sep).filter(Boolean);
   return parts.some((p) => IGNORED_DIRS.has(p));
+}
+
+/** Block reads/writes under e.g. node_modules, .git (same rules as agent file tools). */
+export function assertProjectPathNotIgnored(relativePath: string): void {
+  if (relativePathHasIgnoredSegment(relativePath)) {
+    throw new Error("Cannot access paths under ignored directories (e.g. node_modules, .git).");
+  }
 }
 
 export const writeProjectFileSchema = z.object({

@@ -126,6 +126,58 @@ export async function fetchProjectFiles(
   return data.root;
 }
 
+export interface ProjectExplorerFilePayload {
+  relativePath: string;
+  content: string;
+  size: number;
+  truncated: boolean;
+  saveDisabled: boolean;
+}
+
+async function readApiError(res: Response): Promise<string> {
+  try {
+    const payload = (await res.json()) as { error?: unknown };
+    if (typeof payload?.error === "string") return payload.error;
+  } catch {
+    /* ignore */
+  }
+  return `Request failed (${res.status})`;
+}
+
+export async function fetchProjectFileContent(
+  projectId: string,
+  relativePath: string,
+): Promise<ProjectExplorerFilePayload> {
+  const qs = new URLSearchParams({ path: relativePath });
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/file?${qs.toString()}`,
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res));
+  }
+  return (await res.json()) as ProjectExplorerFilePayload;
+}
+
+export async function saveProjectFileContent(
+  projectId: string,
+  relativePath: string,
+  content: string,
+): Promise<{ relativePath: string; bytesWritten: number; created: boolean }> {
+  const qs = new URLSearchParams({ path: relativePath });
+  const res = await fetch(
+    `/api/projects/${encodeURIComponent(projectId)}/file?${qs.toString()}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    },
+  );
+  if (!res.ok) {
+    throw new Error(await readApiError(res));
+  }
+  return (await res.json()) as { relativePath: string; bytesWritten: number; created: boolean };
+}
+
 export interface TerminalOutput {
   text: string;
   nextOffset: number;
